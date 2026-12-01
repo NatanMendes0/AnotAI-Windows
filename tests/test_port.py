@@ -143,6 +143,23 @@ class PortTests(unittest.TestCase):
                 self.app.retranscribe(key)
         self.assertEqual(self.lib.get(key)["transcript"], old)
 
+    def test_whisper_windows_paths_preserve_accents_spaces_and_unicode(self):
+        from subprocess import CompletedProcess
+        settings = Settings(self.tmp / "Usuários e reuniões 日本")
+        model = transcription.model_file(settings, "base")
+        model.parent.mkdir(parents=True)
+        model.touch()
+        def check(args, *, cwd, **kwargs):
+            self.assertEqual(args[1:], ["@args.txt"])
+            options = (Path(cwd) / "args.txt").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(options[1], str(model.resolve()))
+            self.assertTrue((Path(cwd) / options[3]).is_file())
+            save_json(Path(cwd) / "resultado.json", {"transcription": []})
+            return CompletedProcess(args, 0, b"", b"")
+        with patch.object(transcription, "binary", return_value="whisper-cli.exe"), patch.object(sys, "platform", "win32"), \
+                patch.object(transcription.subprocess, "run", side_effect=check):
+            self.assertEqual(transcription._local(settings, settings.snapshot(), b"audio"), [])
+
     def test_assistant_reply_stays_in_original_conversation(self):
         a = self.app.conversation("new")["selectedID"]
         def switch(*args):

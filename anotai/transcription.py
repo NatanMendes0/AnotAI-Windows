@@ -89,11 +89,18 @@ def _local(settings, cfg, wav):
     with tempfile.TemporaryDirectory(prefix="anotai-whisper-") as tmp:
         source, out = Path(tmp) / "audio.wav", Path(tmp) / "resultado"
         source.write_bytes(wav)
-        proc = subprocess.run([exe, "-m", str(model), "-f", str(source), "-l", cfg["language"],
-                               "-oj", "-of", str(out), "-np"], capture_output=True, timeout=480,
+        args = ["-m", str(model.resolve()), "-f", source.name, "-l", cfg["language"], "-oj", "-of", out.name]
+        if sys.platform == "win32":
+            # whisper.cpp expects UTF-8 model paths but Windows narrow argv uses the system code page.
+            # Its line-based response file also keeps paths with spaces together.
+            options = Path(tmp) / "args.txt"
+            options.write_text("\n".join(args) + "\n", encoding="utf-8")
+            args = ["@" + options.name]
+        proc = subprocess.run([exe, *args], cwd=tmp, capture_output=True, timeout=480,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if proc.returncode:
-            raise RuntimeError("Whisper: " + proc.stderr.decode(errors="replace")[-320:])
+            detail = (proc.stderr or proc.stdout).decode(errors="replace").strip()[-450:]
+            raise RuntimeError(f"Whisper encerrou com código {proc.returncode}. {detail}".strip())
         data = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
         return [(s["offsets"]["from"] / 1000, s["offsets"]["to"] / 1000, s["text"]) for s in data["transcription"]]
 
