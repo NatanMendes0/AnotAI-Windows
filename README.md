@@ -4,7 +4,7 @@ Grave uma reunião, escreva notas e consulte o que foi dito em português. O mic
 
 ## Baixar e abrir
 
-1. Abra a execução verde mais recente de **Build Windows**. Em **Artifacts**, baixe **AnotAI-windows-x64-v1.0.0.zip** (ou a versão mais recente). O download de artefatos do Actions requer login no GitHub. As versões marcadas com tag também ficam em Releases. [GitHub Actions](https://github.com/NatanMendes0/AnotAI-Windows/actions/workflows/build-windows.yml) · [Releases](https://github.com/NatanMendes0/AnotAI-Windows/releases)
+1. Abra a release mais recente e, em **Assets**, baixe o ZIP **AnotAI-windows-x64-vX.Y.Z.zip**. [Baixar a versão mais recente](https://github.com/NatanMendes0/AnotAI-Windows/releases/latest)
 2. No Explorador, clique com o botão direito no ZIP, escolha **Extrair tudo** e abra **AnotAI.exe** dentro da pasta extraída. Mantenha a pasta **_internal** ao lado do executável.
 3. Use Windows 10 ou 11 x64 com o Microsoft Edge WebView2 Runtime. O pacote inclui Python, o motor Whisper para CPU e o modelo **Base multilíngue**. A primeira transcrição em português pode ser feita offline. [WebView2 Runtime da Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/)
 
