@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import VERSION, ai
-from .library import save_json
+from .library import clock, meeting_details, save_json, transcript_text
 
 TOOLS = {
     "list_meetings": ("Listar reuniões por data.", {"category": "string", "search": "string", "limit": "integer"}, []),
@@ -43,8 +43,90 @@ def schema(name):
 
 
 class Protocol:
-    def __init__(self, controller):
+    def __init__(self, controller, live=True):
         self.app = controller
+        self.live = live
+
+    def _find(self, ref):
+        lib = self.app.library
+        value = ref.strip().casefold()
+        if not value:
+            raise ValueError("Informe o ID, o título ou a pasta da reunião.")
+        if value in lib.folders:
+            return lib.get(value)
+        for key, folder in lib.folders.items():
+            if folder.name.casefold() == value:
+                return lib.get(key)
+        titles = lib.list()
+        match = next((row for row in titles if row["title"].casefold() == value), None)
+        if match is None:
+            match = next((row for row in titles if value in row["title"].casefold()), None)
+        if match is None:
+            raise ValueError("Reunião não encontrada.")
+        return lib.get(match["id"])
+
+    def _category(self, doc):
+        return next((c["name"] for c in self.app.library.categories if c["id"] == doc.get("categoryID")), "")
+
+    @staticmethod
+    def _segments(doc):
+        return [{**s, "speaker_label": "Eu" if s["speaker"] == "me" else "Outros",
+                 "time": f"[{clock(s['start'])} - {clock(s['end'])}]"} for s in doc["transcript"]]
+
+    def _recording_status(self):
+        s = self.app.status()
+        if not self.live:
+            return {"app_running": False, "is_recording": False, "is_paused": False}
+        result = {"app_running": True, "is_recording": bool(s["meeting"] and not s["finalizing"]),
+                  "is_paused": bool(s.get("paused")), "mic_level": s.get("levels", {}).get("me", 0),
+                  "system_level": s.get("levels", {}).get("them", 0), "pending_chunks": s["pending"]}
+        if s["meeting"]:
+            doc = self.app.library.get(s["meeting"])
+            result.update(meeting_id=doc["id"], meeting_title=doc["title"], meeting_duration=clock(s.get("seconds", 0)),
+                          transcript_segment_count=len(doc["transcript"]))
+        return result
+
+    def _list(self, args):
+        lib = self.app.library
+        cat, query = args.get("category", "").strip().casefold(), args.get("search", "").strip().casefold()
+        items = []
+        for row in lib.list():
+            if len(items) >= max(0, args.get("limit", 20)):
+                break
+            doc = lib.get(row["id"])
+            category = self._category(doc)
+            if cat and not (cat == str(doc.get("categoryID")).casefold() or cat in category.casefold()):
+                continue
+            if query and not (query in doc["title"].casefold() or query in doc["notesMD"].casefold()):
+                continue
+            date, _ = meeting_details(doc)
+            items.append({"id": doc["id"], "folder": doc["folderName"], "title": doc["title"], "date": doc["createdAt"],
+                          "formatted_date": date.strftime("%d/%m/%Y %H:%M"), "duration_seconds": doc["durationSeconds"],
+                          "duration_formatted": clock(doc["durationSeconds"]), "category": category,
+                          "has_transcript": bool(doc["transcript"]), "transcript_segments_count": len(doc["transcript"]),
+                          "has_enhanced_notes": bool(doc["enhancedMD"]),
+                          "notes_preview": doc["notesMD"][:120].replace("\n", " ")})
+        return {"total_meetings": len(lib.folders), "returned_count": len(items), "meetings": items}
+
+    def _search(self, args):
+        query = args["query"].strip()
+        if not query:
+            raise ValueError("Informe o que deseja buscar.")
+        matches = []
+        for row in self.app.library.list(query):
+            doc = self.app.library.get(row["id"])
+            fields = {"titulo": doc["title"], "anotacoes": doc["notesMD"], "ata_aprimorada": doc["enhancedMD"] or "",
+                      "transcricao": transcript_text(doc)}
+            matched = [name for name, source in fields.items() if query.casefold() in source.casefold()]
+            if not matched:
+                continue
+            text = fields[matched[-1]]
+            start = max(0, text.casefold().find(query.casefold()) - 70)
+            matches.append({"id": doc["id"], "folder": doc["folderName"], "title": doc["title"],
+                            "created_at": doc["createdAt"], "duration_formatted": clock(doc["durationSeconds"]),
+                            "category": self._category(doc), "matched_in": matched,
+                            "context_snippet": text[start:start+170].replace("\n", " ")})
+        return {"query": query, "total_matches": len(matches), "results": matches[:max(0, args.get("limit", 10))]}
 
     def tool(self, name, args):
         if name not in TOOLS or not isinstance(args, dict):
@@ -54,47 +136,81 @@ class Protocol:
         if any(k not in args for k in required) or any(k not in fields or type(v) is not types[fields[k]] for k, v in args.items()):
             raise ValueError("Os argumentos não correspondem à ferramenta.")
         app, lib = self.app, self.app.library
-        key = args.get("id", "")
+        if name != "get_recording_status":
+            app.require_library()
+        ref = args.get("id", args.get("title", ""))
+        if name == "list_meetings":
+            return self._list(args)
+        if name == "search_meetings":
+            return self._search(args)
         category = args.get("category", "")
         cid = next((c["id"] for c in lib.categories if category.casefold() in (c["id"].casefold(), c["name"].casefold())), None)
         if category and cid is None:
             raise ValueError("Categoria não encontrada.")
-        if name in ("list_meetings", "search_meetings"):
-            rows = lib.list(args.get("query", args.get("search", "")))
-            return [r for r in rows if not cid or r["categoryID"] == cid][:max(0, args.get("limit", 50))]
         if name == "get_meeting":
-            if not key:
-                key = next((r["id"] for r in lib.list() if r["title"].casefold() == args.get("title", "").casefold()), "")
-            doc = lib.get(key)
-            if not args.get("include_transcript", True):
-                doc.pop("transcript", None)
-            return doc
+            doc = self._find(ref)
+            folder = lib.folder(doc["id"])
+            response = {"id": doc["id"], "folder": doc["folderName"], "folder_path": str(folder),
+                        "title": doc["title"], "created_at": doc["createdAt"], "duration_seconds": doc["durationSeconds"],
+                        "duration_formatted": clock(doc["durationSeconds"]), "category": self._category(doc),
+                        "template_id": doc["templateID"], "notes": doc["notesMD"], "enhanced_notes": doc["enhancedMD"] or "",
+                        "has_mic_audio": (folder / "mic.wav").is_file(),
+                        "has_system_audio": (folder / "system.wav").is_file(),
+                        "transcript_summary": {"segment_count": len(doc["transcript"]), "has_transcript": bool(doc["transcript"])}}
+            if args.get("include_transcript", True):
+                response.update(transcript_markdown=transcript_text(doc), transcript_segments=self._segments(doc))
+            return response
         if name == "create_meeting":
             doc = lib.create(args.get("title", ""), cid)
-            return lib.edit(doc["id"], lambda m: m.update(notesMD=args.get("notes", ""),
-                            templateID=lib.template(args.get("template_id", "auto"))["id"]))
+            doc = lib.edit(doc["id"], lambda m: m.update(notesMD=args.get("notes", ""),
+                           templateID=lib.template(args.get("template_id", "auto"))["id"]))
+            return {"message": "Reunião criada com sucesso.", "id": doc["id"], "folder": doc["folderName"],
+                    "title": doc["title"], "template_id": doc["templateID"], "notes": doc["notesMD"]}
+        if name in ("update_notes", "set_enhanced_notes", "enhance_meeting", "delete_meeting"):
+            key = self._find(ref)["id"]
         if name == "update_notes":
-            return lib.edit(key, lambda m: m.update(notesMD=(m["notesMD"] + "\n" if args.get("append") else "") + args["notes"]))
+            doc = lib.edit(key, lambda m: m.update(notesMD=(m["notesMD"] + "\n" if args.get("append") else "") + args["notes"]))
+            return {"message": "Anotações atualizadas com sucesso.", "id": key, "title": doc["title"], "notes": doc["notesMD"]}
         if name == "set_enhanced_notes":
-            return lib.edit(key, lambda m: m.update(enhancedMD=args["markdown"]))
+            doc = lib.edit(key, lambda m: m.update(enhancedMD=args["markdown"]))
+            return {"message": "Resumo por IA salvo com sucesso.", "id": key, "title": doc["title"]}
         if name == "enhance_meeting":
-            return app.summarize(key)
+            if not ai.configured(app.settings, app.settings.snapshot()):
+                return {"status": "ai_not_configured_in_anotai", "id": key,
+                        "message": "Use set_enhanced_notes para salvar um resumo produzido pelo seu assistente."}
+            doc = app.summarize(key)
+            return {"message": "Resumo por IA gerado e salvo.", "id": key,
+                    "title": doc["title"], "enhanced_notes": doc["enhancedMD"]}
         if name == "delete_meeting":
             app.delete(key)
-            return {"deleted": key}
+            return {"message": "Reunião movida para a Lixeira.", "id": key}
         if name == "list_categories":
-            return lib.categories
+            rows = lib.list()
+            return {"categories": [{**c, "meeting_count": sum(m["categoryID"] == c["id"] for m in rows)} for c in lib.categories]}
         if name == "create_category":
-            return {"id": lib.category(args["name"])}
+            return {"id": lib.category(args["name"]), "name": args["name"].strip(), "message": "Categoria criada com sucesso."}
         if name == "list_templates":
-            return lib.templates()
+            return {"templates": lib.templates()}
         if name == "get_recording_status":
-            return app.status()
+            return self._recording_status()
+        if not self.live:
+            raise ValueError("Abra o anotAI para controlar ou consultar uma gravação ativa.")
         if name == "start_recording":
-            return {"id": app.start(cid, args.get("title", ""), args.get("capture_system_audio"))}
+            key = app.start(cid, args.get("title", ""), args.get("capture_system_audio"))
+            return {"meeting_id": key, "title": lib.get(key)["title"], "message": "Gravação iniciada."}
         if name == "stop_recording":
-            return {"id": app.stop()}
-        return lib.get(app.recording)["transcript"] if app.recording else []
+            if not app.capture:
+                return {"message": "Nenhuma gravação estava em andamento."}
+            key = app.stop()
+            doc = lib.get(key)
+            return {"meeting_id": key, "title": doc["title"], "duration_seconds": doc["durationSeconds"],
+                    "duration_formatted": clock(doc["durationSeconds"]), "transcript_segment_count": len(doc["transcript"]),
+                    "message": "Gravação encerrada."}
+        if not app.recording:
+            raise ValueError("Nenhuma gravação ativa.")
+        doc = lib.get(app.recording)
+        return {"meeting_id": doc["id"], "meeting_title": doc["title"], "segment_count": len(doc["transcript"]),
+                "segments": self._segments(doc), "formatted_transcript": transcript_text(doc)}
 
     def reply(self, obj):
         if not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0" or not isinstance(obj.get("method"), str):
@@ -128,9 +244,9 @@ class Protocol:
             elif method == "resources/read":
                 uri = args["uri"]
                 if uri == "anotai://meetings":
-                    data = self.app.library.list()
+                    data = self._list({})
                 elif uri == "anotai://status":
-                    data = self.app.status()
+                    data = self._recording_status()
                 elif uri.startswith("anotai://meetings/"):
                     data = self.app.library.get(uri.rsplit("/", 1)[1])
                 else:
@@ -141,10 +257,7 @@ class Protocol:
                                       for n, d in PROMPTS.items()]}
             elif method == "prompts/get":
                 ref = args["arguments"]["meeting_id"]
-                try:
-                    doc = self.app.library.get(ref)
-                except ValueError:
-                    doc = self.tool("get_meeting", {"title": ref})
+                doc = self._find(ref)
                 text = PROMPTS[args["name"]] + "\n\n" + ai.meeting_context(doc)
                 result = {"messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
             else:
@@ -338,8 +451,8 @@ class MCPHandler(BaseHTTPRequestHandler):
 
 
 class LocalServer:
-    def __init__(self, app):
-        self.protocol = Protocol(app)
+    def __init__(self, app, live=True):
+        self.protocol = Protocol(app, live)
         self.path = app.settings.directory / "mcp-session.json"
         self.http = None
         self.token = ""

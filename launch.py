@@ -165,12 +165,12 @@ def main():
         app = Controller(settings)
         if opts.mcp:
             try:
-                stdio(Protocol(app).reply)
+                stdio(Protocol(app, live=False).reply)
             finally:
                 app.shutdown()
             return 0
         if opts.mcp_serve:
-            server = LocalServer(app)
+            server = LocalServer(app, live=False)
             try:
                 cfg = settings.snapshot()
                 server.start(opts.port or cfg["mcpPort"], cfg["mcpRequireAuth"], cfg["mcpRemote"])

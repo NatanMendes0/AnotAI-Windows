@@ -89,7 +89,7 @@ def wav_data(pcm):
     return buffer.getvalue()
 
 
-def _local(settings, cfg, wav):
+def _local(settings, cfg, wav, prompt=""):
     exe, model = binary(cfg.get("whisperPath", "")), model_file(settings, cfg["model"])
     if not exe or not model.is_file():
         raise ValueError("Baixe o modelo Whisper em Configurações → Transcrição.")
@@ -98,6 +98,8 @@ def _local(settings, cfg, wav):
         source.write_bytes(wav)
         language = "en" if cfg["model"].endswith(".en") else cfg["language"]
         args = ["-m", str(model.resolve()), "-f", source.name, "-l", language, "-oj", "-of", out.name]
+        if prompt:
+            args.extend(["--prompt", " ".join(prompt[-200:].split())])
         if sys.platform == "win32":
             # whisper.cpp expects UTF-8 model paths but Windows narrow argv uses the system code page.
             # Its line-based response file also keeps paths with spaces together.
@@ -113,7 +115,7 @@ def _local(settings, cfg, wav):
         return [(s["offsets"]["from"] / 1000, s["offsets"]["to"] / 1000, s["text"]) for s in data["transcription"]]
 
 
-def _cloud(settings, cfg, wav, duration):
+def _cloud(settings, cfg, wav, duration, prompt=""):
     engine = cfg["engine"]
     model = cfg["stt_" + engine + "Model"]
     url = {"groq": "https://api.groq.com/openai/v1", "openai": "https://api.openai.com/v1",
@@ -122,6 +124,8 @@ def _cloud(settings, cfg, wav, duration):
         fields = {"model": model, "response_format": "verbose_json"}
         if cfg["language"] != "auto":
             fields["language"] = cfg["language"]
+        if prompt:
+            fields["prompt"] = " ".join(prompt[-200:].split())
         headers = {"Authorization": "Bearer " + key}
         def send():
             if engine == "openrouter":
@@ -151,7 +155,7 @@ def test_provider(settings):
     return "Serviço de transcrição respondeu."
 
 
-def transcribe(settings, cfg, path, start, count):
+def transcribe(settings, cfg, path, start, count, *, prompt="", fallback_notice=None):
     with wave.open(str(path), "rb") as wav:
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, RATE):
             raise ValueError("A faixa precisa ser um WAV PCM mono de 16 kHz.")
@@ -162,14 +166,16 @@ def transcribe(settings, cfg, path, start, count):
         return []
     data, duration = wav_data(pcm), len(pcm) / (RATE * 2)
     if cfg["engine"] == "local":
-        segments = _local(settings, cfg, data)
+        segments = _local(settings, cfg, data, prompt)
     else:
         try:
-            segments = _cloud(settings, cfg, data, duration)
-        except (requests.RequestException, ValueError, RuntimeError, KeyError):
+            segments = _cloud(settings, cfg, data, duration, prompt)
+        except (requests.RequestException, ValueError, RuntimeError, KeyError) as exc:
             if not cfg["fallback"] or not local_ready(settings, cfg):
                 raise
-            segments = _local(settings, cfg, data)
+            if fallback_notice:
+                fallback_notice(f"{cfg['engine']} indisponível. Usando Whisper Local como reserva. {exc}")
+            segments = _local(settings, cfg, data, prompt)
     speaker = "me" if path.name == TRACKS["me"] else "them"
     result = []
     for begin, end, text in segments:
@@ -194,7 +200,11 @@ def retranscribe(settings, lib, key, cfg):
         with wave.open(str(path), "rb") as wav:
             frames = wav.getnframes()
         chunk = chunk_seconds(cfg) * RATE
+        prompt = ""
         for start in range(0, frames, chunk):
-            segments.extend(transcribe(settings, cfg, path, start, min(chunk, frames - start)))
+            rows = transcribe(settings, cfg, path, start, min(chunk, frames - start), prompt=prompt)
+            if rows:
+                prompt = rows[-1]["text"]
+                segments.extend(rows)
     # The previous transcript survives a failed request or an interrupted retranscription.
     return lib.edit(key, lambda m: m.update(transcript=sorted(segments, key=lambda s: s["start"])))

@@ -93,8 +93,13 @@ async function refresh() {
   const serial=++refreshSerial;
   const data=await api("overview",{query:$("search").value});
   if(serial!==refreshSerial) return;
+  const changedLibrary=state.data && state.data.root!==data.root;
   state.data=data; state.revision=data.status.revision;
   state.folded=new Set(data.settings.collapsedCategories?.split(",").filter(Boolean) || []);
+  if(changedLibrary){
+    state.id=state.doc=state.archive=null;
+    page("home");
+  }
   theme(); sidebar(); home(); status(data.status);
 }
 function sidebar() {
@@ -151,6 +156,11 @@ function home(){
   $("home-stt").textContent=s.engine==="local"?(d.sttReady?"Local · Whisper":"Local · modelo pendente") :
     "Na nuvem · "+engineLabels[s.engine]+(s.fallback?", com reserva local":"");
   $("home-path").textContent=d.meetingsPath || d.root;
+  $("library-recovery").hidden=!d.libraryProblem;
+  $("library-error").textContent=d.libraryProblem || "";
+  $("add-category").disabled=Boolean(d.libraryProblem);
+  $("assistant-link").disabled=Boolean(d.libraryProblem);
+  $("home-config").hidden=Boolean(d.libraryProblem);
   const connection=engineLabels[s.engine]+" · "+providerLabel();
   $("connection").querySelector("span").textContent=connection;
   $("connection").querySelector("i").classList.toggle("ready",hasAI() || d.sttReady);
@@ -272,7 +282,8 @@ async function meetingJob(name,btn,args={},after){
 function status(s){
   const recording=Boolean(s.meeting),live=recording&&!s.finalizing;
   if(state.recording!==(s.meeting||null)){state.recording=s.meeting||null;sidebar();}
-  $("record-bar").hidden=!recording;$("record").disabled=Boolean(s.finalizing);$("record-menu").hidden=recording;
+  $("record-bar").hidden=!recording;$("record").disabled=Boolean(s.finalizing || state.data.libraryProblem);$("record-menu").hidden=recording;
+  $("record-menu").disabled=Boolean(state.data.libraryProblem);
   $("record").classList.toggle("is-recording",recording);
   const text=recording?"Parar gravação":"Nova reunião";
   if($("record").querySelector("span").textContent!==text){
@@ -298,6 +309,7 @@ function status(s){
   $("record-notice-text").textContent=notices.join(" · ");
   $("record-notice").hidden=!notices.length||state.dismissNotice===$("record-notice-text").textContent;
   if($("download-status"))$("download-status").textContent=s.progress;
+  if($("download-cancel"))$("download-cancel").hidden=!s.progress;
 }
 async function poll(){
   try{
@@ -480,6 +492,25 @@ function setupDivider(){
 }
 async function init(){
   renderIcons();
+  if(location.hash.startsWith("#settings=")){
+    document.documentElement.classList.add("settings-window");
+    for(const b of document.querySelectorAll("[data-close]")){
+      b.onclick=()=>b.dataset.close==="settings"?run(()=>api("closeSettings")):$(b.dataset.close).close();
+    }
+    window.openAppSettings=section=>run(()=>showSettings(section));
+    window.requestQuit=()=>run(()=>api("requestMainQuit"));
+    await showSettings(decodeURIComponent(location.hash.slice(10)));
+    setInterval(async()=>{
+      if(!$("download-status"))return;
+      try{
+        const {progress}=await api("pinStatus");
+        $("download-status").textContent=progress;
+        $("download-cancel").hidden=!progress;
+      }catch{}
+    },500);
+    window.anotaiReady=true;
+    return;
+  }
   for(const b of document.querySelectorAll("[data-close]"))b.onclick=()=>$(b.dataset.close).close();
   click("brand",async()=>{await flush();state.id=null;state.doc=null;$("search").value="";page("home");await refresh();});
   click("record",()=>state.recording?stopRecording():record());
@@ -489,11 +520,15 @@ async function init(){
   ]));
   click("add-category",()=>categoryEdit(null));
   click("settings-link",()=>showSettings());click("home-config",showSetup);
-  click("finish-setup",async()=>{
+  click("finish-setup",()=>$("setup").close());
+  click("finish-library-setup",async()=>{
     const welcome=await api("finishSetup");
-    $("setup").close();await refresh();
+    $("library-setup").close();await refresh();
     if(welcome)await openMeeting(welcome);
+    await showSetup();
   });
+  click("retry-library",()=>selectLibrary("retry"));
+  click("choose-library",()=>selectLibrary("open"));
   click("theme-toggle",async()=>{
     const mode=state.data.settings.theme==="dark"?"light":"dark";
     await saveSetting({theme:mode});toast(mode==="dark"?"Tema escuro ativado":"Tema claro ativado");
@@ -577,7 +612,7 @@ async function init(){
   await refresh();
   setupDivider();
   if(state.data.meetings.length)await openMeeting(state.data.meetings[0].id);
-  if(!state.data.settings.setupComplete && !state.data.meetings.length)await showSetup();
+  if(!state.data.settings.setupComplete && !state.data.meetings.length && !state.data.libraryProblem)await showLibrarySetup();
   window.anotaiReady=true;repeatPoll=setTimeout(poll,700);
   if(state.data.updateCheck)api("checkUpdate").then(tag=>{state.update=tag;renderUpdateBanner();}).catch(()=>{});
 }

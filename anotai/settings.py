@@ -90,6 +90,11 @@ class Settings:
                 return Path(path.value) / "AnotAI"
         return Path.home() / "Documents" / "AnotAI"
 
+    @staticmethod
+    def cloud_library():
+        one_drive = os.environ.get("OneDriveCommercial") or os.environ.get("OneDrive")
+        return Path(one_drive) / "AnotAI" if one_drive and Path(one_drive).is_dir() else None
+
     def snapshot(self):
         with self.lock:
             data = {key: self.raw.get(key, val) for key, val in DEFAULTS.items()}

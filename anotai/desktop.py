@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import logging
+import json
 import os
 import sys
 import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 
@@ -33,6 +35,8 @@ class Bridge:
         self._pin_move = None
         self._tray = None
         self._tray_state = None
+        self._settings_window = None
+        self._settings_lock = threading.RLock()
 
     def call(self, name, args=None):
         try:
@@ -46,6 +50,9 @@ class Bridge:
         if name == "overview":
             data = app.overview(p.get("query", ""))
             data["updateCheck"] = bool(getattr(sys, "frozen", False) and not self._trial)
+            data["nativeSettings"] = bool(sys.platform == "win32" and self._win)
+            cloud = app.settings.cloud_library()
+            data["cloudLibrary"] = str(cloud) if cloud else ""
             if self._trial:
                 updater.mark_ready(updater.install_root(), Path(sys.executable), VERSION, self._trial)
             return data
@@ -75,8 +82,10 @@ class Bridge:
         if name == "get":
             return lib.get(key)
         if name == "new":
+            app.require_library()
             return lib.create(p.get("title", ""), p.get("category"))["id"]
         if name == "finishSetup":
+            app.require_library()
             app.settings.save({"setupComplete": True})
             return lib.seed_welcome()
         if name == "record":
@@ -90,8 +99,10 @@ class Bridge:
         if name == "delete":
             return app.delete(key)
         if name == "category":
+            app.require_library()
             return lib.category(p["name"], key or None)
         if name == "template":
+            app.require_library()
             return lib.save_template(p["name"], p["headings"], key or None, p.get("description", ""))
         if name == "summarize":
             return app.summarize(key)
@@ -107,6 +118,14 @@ class Bridge:
             return app.assistant(key, p["text"], retry=p.get("retry", False))
         if name == "assistantCancel":
             return app.cancel_assistant(key)
+        if name == "openSettings":
+            return self._open_settings(p.get("section", "Geral"))
+        if name == "closeSettings":
+            self._close_settings()
+            return None
+        if name == "requestMainQuit":
+            self._win.run_js("window.requestQuit()")
+            return None
         if name == "devices":
             return audio.devices()
         if name == "settings":
@@ -129,6 +148,9 @@ class Bridge:
                 except OSError:
                     app.settings.save({"mcpEnabled": False})
                     raise ValueError("Não foi possível abrir o servidor MCP nessa porta.") from None
+            if saved != before:
+                with lib.lock:
+                    lib.revision += 1
             return saved
         if name == "mcpToken":
             return self._server.token
@@ -159,7 +181,23 @@ class Bridge:
             return transcription.test_provider(app.settings)
         if name == "model":
             return app.download_model(p["model"])
+        if name == "modelCancel":
+            app.cancel_model_download()
+            return None
+        if name == "listModels":
+            config = app.settings.snapshot()
+            if p.get("source") == "ollama":
+                response = requests.get(ai.endpoint(config["ollamaURL"]) + "/api/tags", timeout=(5, 10))
+                response.raise_for_status()
+                return [entry["name"] for entry in response.json()["models"]]
+            if p.get("source") == "openrouter":
+                response = requests.get("https://openrouter.ai/api/v1/models", timeout=(5, 15))
+                response.raise_for_status()
+                return [entry["id"] for entry in response.json()["data"]
+                        if "audio" in (entry.get("architecture") or {}).get("input_modalities", [])]
+            raise ValueError("Provedor inválido.")
         if name == "open":
+            app.require_library()
             os.startfile(str(lib.folder(key) if key else lib.root))
             return None
         if name == "privacy":
@@ -175,11 +213,24 @@ class Bridge:
             if name == "library":
                 mode = p.get("mode", "copy" if p.get("copy") else "open")
                 if mode == "default":
-                    return app.change_library(app.settings.default_library(), copy=True)
-                dest = self._win.create_file_dialog(webview.FOLDER_DIALOG)
+                    return app.change_library(app.settings.default_library(), copy=not app.library_problem)
+                if mode == "retry":
+                    if not app.settings.library_root.is_dir():
+                        raise ValueError(app.library_problem)
+                    return app.change_library(app.settings.library_root)
+                if mode == "cloud":
+                    cloud = app.settings.cloud_library()
+                    if cloud is None:
+                        raise ValueError("OneDrive não está disponível neste computador.")
+                    return app.change_library(cloud, copy=not app.library_problem and bool(lib.folders))
+                owner = self._settings_window or self._win
+                dest = owner.create_file_dialog(webview.FOLDER_DIALOG)
                 if not dest:
                     return None
                 path = dest if isinstance(dest, str) else dest[0]
+                root = Path(path)
+                if mode != "import" and not (root / "meetings").is_dir() and any(root.iterdir()):
+                    path = root / "AnotAI"
                 return app.import_library(path) if mode == "import" else app.change_library(path, copy=mode == "copy")
             doc = lib.get(key)
             parts = {"notes": doc["notesMD"], "summary": doc["enhancedMD"], "transcript": transcript_text(doc)}
@@ -226,6 +277,7 @@ class Bridge:
             if app.capture:
                 app.stop()
             self._close_pin()
+            self._close_settings()
             threading.Timer(.15, self._win.destroy).start()
             return None
         if name == "show":
@@ -233,6 +285,32 @@ class Bridge:
             self._win.restore()
             return None
         raise ValueError("Comando desconhecido.")
+
+    def _open_settings(self, section):
+        import webview
+        with self._settings_lock:
+            current = self._settings_window
+            if not current:
+                url = self._win.get_current_url().split("#", 1)[0]
+                window = webview.create_window("Configurações — anotAI", url + "#settings=" + quote(section),
+                                               js_api=self, width=760, height=612, min_size=(540, 465))
+                self._settings_window = window
+                def closed():
+                    with self._settings_lock:
+                        if self._settings_window is window:
+                            self._settings_window = None
+                window.events.closed += closed
+                return True
+        current.show()
+        current.restore()
+        current.run_js("window.openAppSettings?.(" + json.dumps(section) + ")")
+        return True
+
+    def _close_settings(self):
+        with self._settings_lock:
+            window, self._settings_window = self._settings_window, None
+        if window:
+            window.destroy()
 
     def _show_pin(self):
         import webview
@@ -383,6 +461,16 @@ def run(app, smoke_path=None, trial=""):
             if not win.evaluate_js("document.getElementById('inspector').hidden"):
                 raise RuntimeError("O painel lateral não recolheu.")
             win.evaluate_js("document.getElementById('toggle-inspector').click()")
+            win.evaluate_js("document.getElementById('settings-link').click()")
+            for _ in range(120):
+                settings_window = bridge._settings_window
+                if settings_window and settings_window.events.loaded.is_set():
+                    if settings_window.evaluate_js("Boolean(window.anotaiReady && document.querySelector('#settings').open)"):
+                        break
+                time.sleep(.15)
+            else:
+                raise RuntimeError("A janela nativa de configurações não foi aberta.")
+            bridge._close_settings()
             win.evaluate_js("var n=document.getElementById('notes'); n.value='Teste Windows'; n.dispatchEvent(new Event('input'))")
             for _ in range(80):
                 rows = app.library.list()

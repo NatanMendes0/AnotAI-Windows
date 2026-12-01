@@ -62,6 +62,11 @@
           <div><dt data-icon="text">Transcrição</dt><dd id="home-stt"></dd></div>
           <div><dt data-icon="save">Pasta</dt><dd id="home-path"></dd></div>
         </dl>
+        <div id="library-recovery" class="setting-card" hidden>
+          <h2>Biblioteca indisponível</h2><p id="library-error"></p>
+          <div class="settings-actions"><button id="retry-library">Tentar novamente</button>
+            <button id="choose-library">Escolher outra pasta…</button></div>
+        </div>
         <button id="home-config" data-icon="settings">Verificar permissões</button>
       </div>
     </section>
@@ -145,6 +150,13 @@
     <section id="settings-content"></section>
     <button class="icon subtle settings-close" data-close="settings" data-icon="close" aria-label="Fechar as configurações"></button>
   </div>
+</dialog>
+<dialog id="library-setup">
+  <div class="dialog-head">
+    <div><h2>Onde salvar suas gravações</h2><p>Escolha a pasta da biblioteca do anotAI.</p></div>
+  </div>
+  <div id="library-setup-options"></div>
+  <div class="actions"><button id="finish-library-setup" class="primary">Concluir</button></div>
 </dialog>
 <dialog id="setup">
   <div class="dialog-head"><div><h2>Configurar o anotAI</h2><p>Escolha quais fontes de áudio o anotAI pode capturar.</p></div>

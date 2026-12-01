@@ -88,8 +88,16 @@ function keysField(container,key,label){
   container.append(box);
 }
 async function showSettings(section=state.section){
+  if(state.data?.nativeSettings && !document.documentElement.classList.contains("settings-window")){
+    await flush();
+    await api("openSettings",{section});
+    return;
+  }
   await flush();await refresh();
-  if(!$("settings").open)$("settings").showModal();
+  if(!$("settings").open){
+    if(document.documentElement.classList.contains("settings-window"))$("settings").show();
+    else $("settings").showModal();
+  }
   await settingsSection(section);
 }
 async function selectLibrary(mode){
@@ -103,13 +111,6 @@ async function showSetup(){
   const dialog=$("setup");
   if(!dialog.open)dialog.showModal();
   const content=$("setup-content");content.replaceChildren();
-  const library=card(content,"Pasta da biblioteca");
-  library.append(el("p",state.data.root));
-  buttonRow(library,action("Escolher pasta…",async()=>{
-    await selectLibrary("open");await showSetup();
-  }),action("Importar biblioteca…",async()=>{
-    await selectLibrary("import");await showSetup();
-  }));
   const mic=card(content,"Microfone");
   mic.append(el("p","Sua voz aparece como “Eu” na transcrição."));
   buttonRow(mic,action("Ajustes de Microfone",()=>api("privacy")));
@@ -118,6 +119,21 @@ async function showSetup(){
   const ai=card(content,"IA para aprimoramento (opcional)");
   ai.append(el("p","Configure um provedor local ou na nuvem para gerar resumos e fazer perguntas sobre a reunião."));
   buttonRow(ai,action("Configurar IA…",()=>showSettings("Modelos de IA")));
+  content.append(el("p","Os arquivos seguem a pasta escolhida. A transcrição ou a IA na nuvem enviam áudio ou texto ao provedor configurado.","setup-privacy"));
+}
+
+async function showLibrarySetup(){
+  const dialog=$("library-setup"), container=$("library-setup-options");
+  if(!dialog.open)dialog.showModal();
+  container.replaceChildren();
+  const destination=card(container,"Pasta de gravações");
+  destination.append(el("p",state.data.root));
+  const update=async mode=>{await selectLibrary(mode);await showLibrarySetup();};
+  const buttons=buttonRow(destination,action("Escolher pasta…",()=>update("open"),"","save"));
+  if(state.data.cloudLibrary)buttons.append(action("Usar OneDrive",()=>update("cloud")));
+  const transfer=card(container,"Histórico existente");
+  transfer.append(el("p","Se você já usava o anotAI, copie a pasta da biblioteca e selecione-a para importar as reuniões."));
+  buttonRow(transfer,action("Importar biblioteca…",()=>update("import")));
 }
 
 async function settingsSection(section){
@@ -190,7 +206,8 @@ async function settingsSection(section){
       const provider=card(box,"Configuração da API ("+engineLabels[s.engine]+")");
       text(provider,"Modelo de transcrição","stt_"+s.engine+"Model");
       keysField(provider,"stt_"+s.engine,"Chaves de API");
-      buttonRow(provider,action("Testar chave(s)",async()=>toast(await api("testSTT"))));
+      const tests=buttonRow(provider,action("Testar chave(s)",async()=>toast(await api("testSTT"))));
+      if(s.engine==="openrouter")tests.append(action("Listar modelos",async()=>chooseModel("openrouter","stt_openrouterModel")));
       checkField(provider,"Usar Whisper local como reserva automática","fallback", "", true);
     }
     if(s.engine==="local"||s.fallback){
@@ -214,7 +231,9 @@ async function settingsSection(section){
         }));
         list.append(row);
       }
-      const progress=el("p");progress.id="download-status";list.append(progress);
+      const progress=el("p");progress.id="download-status";
+      const cancel=action("Cancelar download",()=>api("modelCancel"));cancel.id="download-cancel";cancel.hidden=true;
+      buttonRow(list,progress,cancel);
     }
   }else if(section==="Modelos de IA"){
     select(card(box),"Provedor de IA", "provider",providers);
@@ -224,7 +243,8 @@ async function settingsSection(section){
       if(p==="ollama"||p==="openai")textField(cfg,"URL base",s[p+"URL"],v=>saveSetting({[p+"URL"]:v}));
       textField(cfg,"Modelo",s[p+"Model"],v=>saveSetting({[p+"Model"]:v}));
       if(p!=="ollama")keysField(cfg,p,"Chaves de API");
-      buttonRow(cfg,action(p==="ollama"?"Testar conexão":"Testar chave(s)",async()=>toast(await api("testAI",{provider:p}))));
+      const options=buttonRow(cfg,action(p==="ollama"?"Testar conexão":"Testar chave(s)",async()=>toast(await api("testAI",{provider:p}))));
+      if(p==="ollama")options.append(action("Listar modelos",()=>chooseModel("ollama","ollamaModel")));
     }
   }else if(section==="Modelos de Notas"){
     const custom=card(box,"Modelos personalizados");
@@ -288,4 +308,12 @@ async function settingsSection(section){
         action("Atualizar e reiniciar",installUpdate,"primary","update"));
     }
   }
+}
+
+async function chooseModel(source,key){
+  const models=await api("listModels",{source});
+  if(!models.length){toast("Nenhum modelo disponível.");return;}
+  menu("Escolher modelo",models.map(model=>[model,async()=>{
+    await saveSetting({[key]:model});await settingsSection(state.section);
+  }]));
 }

@@ -45,6 +45,25 @@ class PortTests(unittest.TestCase):
         self.assertIn("Outros", (folder / "transcript.md").read_text(encoding="utf-8"))
         self.assertEqual(lib.categories[0]["id"], category)
 
+    def test_missing_library_requires_recovery_instead_of_recreating_it(self):
+        missing = self.tmp / "Disco desconectado"
+        self.settings.save({"library": str(missing)})
+        app = Controller(self.settings)
+        self.addCleanup(app.shutdown)
+        self.assertIn(str(missing), app.overview()["libraryProblem"])
+        self.assertFalse(missing.exists())
+        with self.assertRaises(ValueError):
+            app.start()
+        chosen = self.tmp / "Biblioteca restaurada"
+        self.assertEqual(app.change_library(chosen)["libraryProblem"], "")
+        self.assertTrue((chosen / ".anotai-library").is_file())
+
+    def test_welcome_meeting_is_seeded_only_once(self):
+        first = self.lib.seed_welcome()
+        self.assertEqual(self.lib.get(first)["transcript"][0]["speaker"], "them")
+        self.lib.delete(first)
+        self.assertIsNone(self.lib.seed_welcome())
+
     def test_independent_simultaneous_edits(self):
         key = self.lib.create()["id"]
         with ThreadPoolExecutor(2) as pool:
@@ -198,7 +217,7 @@ class PortTests(unittest.TestCase):
             if latest["role"] == "user":
                 return tool_turn
             self.assertEqual(latest["tool_call_id"], "r1")
-            self.assertEqual(len(json.loads(latest["content"])), 6)
+            self.assertEqual(json.loads(latest["content"])["returned_count"], 6)
             return {"choices": [{"message": {"role": "assistant", "content": "Houve seis reuniões."}}]}
         with patch.object(ai, "post", side_effect=RuntimeError("serviço indisponível")):
             first = self.app.assistant(conversation, "Quais foram as seis últimas reuniões?")["conversations"][0]

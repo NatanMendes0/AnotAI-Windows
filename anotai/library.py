@@ -99,10 +99,19 @@ def message(role, text):
 
 
 class Library:
-    def __init__(self, root):
+    def __init__(self, root, *, read_only=False):
         self.root = Path(root).resolve()
         self.meetings = self.root / "meetings"
-        self.meetings.mkdir(parents=True, exist_ok=True)
+        if read_only:
+            if not self.meetings.is_dir():
+                raise ValueError("A pasta escolhida não contém uma biblioteca.")
+        else:
+            if self.root.is_dir() and not self.meetings.exists() and any(self.root.iterdir()):
+                raise ValueError("A pasta escolhida contém outros arquivos. Selecione uma pasta vazia ou uma biblioteca.")
+            self.meetings.mkdir(parents=True, exist_ok=True)
+            marker = self.root / ".anotai-library"
+            if not marker.exists():
+                atomic_write(marker, b"")
         self.lock = threading.RLock()
         self.folders = {}
         self.warnings = []

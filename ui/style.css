@@ -319,6 +319,9 @@ dialog::backdrop { background: #14171d52 }
 .dialog-head p { margin-top: .3rem; color: var(--sub) }
 .dialog-head h2, #entry-title { font-size: 1.22rem }
 #settings { width: 760px; height: 582px; padding: 0; overflow: hidden }
+.settings-window #shell { display: none }
+.settings-window #settings { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none }
+.settings-window .settings-close { display: none }
 .settings-grid { height: 100%; display: grid; grid-template-columns: 186px minmax(0, 1fr); position: relative }
 .settings-grid > aside { display: flex; flex-direction: column; padding: 15px 12px; background: var(--soft); border-right: 1px solid var(--line) }
 .settings-grid > aside h2 { font-size: 1.14rem; margin: 0 8px 14px }
@@ -365,7 +368,8 @@ dialog::backdrop { background: #14171d52 }
 #menu { min-width: 235px }
 #menu-items { display: grid; gap: 4px }
 #menu-items button { justify-content: flex-start; text-align: left; white-space: normal }
-#setup { width: 550px }
+#setup, #library-setup { width: 550px }
+.setup-privacy { color: var(--sub); font-size: .89rem; line-height: 1.4; margin-bottom: .75rem }
 #toast {
   position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
   width: max-content; max-width: min(82vw, 50rem); padding: 8px 14px;
