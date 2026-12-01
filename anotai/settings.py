@@ -71,7 +71,14 @@ class Settings:
 
     @property
     def library_root(self):
-        return Path(self.raw.get("library") or Path.home() / "Documents" / "AnotAI")
+        if self.raw.get("library"):
+            return Path(self.raw["library"])
+        if os.name == "nt":
+            # CSIDL_PERSONAL follows Windows folder redirection, including OneDrive for Business.
+            path = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, path) == 0 and path.value:
+                return Path(path.value) / "AnotAI"
+        return Path.home() / "Documents" / "AnotAI"
 
     def snapshot(self):
         with self.lock:

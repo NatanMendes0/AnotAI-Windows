@@ -81,6 +81,9 @@ class Library:
                 doc = read_json(folder / "meeting.json")
                 if doc is None:
                     continue
+                if not isinstance(doc, dict) or not all(isinstance(doc.get(k), str) and doc[k]
+                                                        for k in ("id", "title", "createdAt")):
+                    raise ValueError("metadados obrigatórios ausentes")
                 key = doc["id"].lower()
                 if key in self.folders:
                     raise ValueError("ID duplicado")
@@ -225,9 +228,21 @@ class Library:
         target.mkdir(parents=True, exist_ok=True)
         if any(target.iterdir()):
             raise ValueError("Para copiar, escolha uma pasta vazia. Use Abrir para uma biblioteca existente.")
-        with self.lock:
+        with self.lock, tempfile.TemporaryDirectory(prefix=".anotai-copia-", dir=target) as tmp:
+            staging = Path(tmp)
             for item in self.root.iterdir():
                 if item.is_dir():
-                    shutil.copytree(item, target / item.name)
+                    shutil.copytree(item, staging / item.name)
                 elif item.is_file():
-                    shutil.copy2(item, target / item.name)
+                    shutil.copy2(item, staging / item.name)
+            if any(item != staging for item in target.iterdir()):
+                raise ValueError("O destino recebeu arquivos durante a cópia. Escolha uma pasta vazia.")
+            moved = []
+            try:
+                for item in staging.iterdir():
+                    item.rename(target / item.name)
+                    moved.append(target / item.name)
+            except OSError:
+                for item in reversed(moved):
+                    item.rename(staging / item.name)
+                raise

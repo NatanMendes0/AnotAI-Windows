@@ -19,6 +19,8 @@ class Controller:
         self.recording = None
         self.capture = None
         self.pending = None
+        self.finalized = threading.Event()
+        self.finalized.set()
         self.jobs = set()
         self.notice = ""
         self.progress = ""
@@ -74,6 +76,7 @@ class Controller:
                 lib.delete(key)
                 raise
             self.recording, self.capture, self.pending = key, capture, pending
+            self.finalized.clear()
             self.notice = "" if can_transcribe else "Áudio sendo salvo. Configure a transcrição e use Retranscrever depois."
             worker = threading.Thread(target=self._process, args=(lib, key, cfg, pending), daemon=True)
             worker.start()
@@ -104,6 +107,7 @@ class Controller:
         finally:
             with self.lock:
                 self.recording = self.pending = None
+                self.finalized.set()
 
     def toggle_pause(self):
         with self.lock:
@@ -129,6 +133,11 @@ class Controller:
                 self.capture = None
                 self.pending.put(None)
             return key
+
+    def shutdown(self):
+        if self.capture:
+            self.stop()
+        self.finalized.wait()
 
     def edit(self, key, field, value):
         with self.lock:

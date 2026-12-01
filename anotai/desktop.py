@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-from . import REPOSITORY, VERSION, ai, audio, updater
+from . import VERSION, ai, audio, updater
 from .library import atomic_write, save_json, transcript_text
 from .mcp import LocalServer
 
@@ -26,6 +26,7 @@ class Bridge:
         self._restart = False
         self._trial = ""
         self._pin_lock = threading.RLock()
+        self._dismissed_pin = None
 
     def call(self, name, args=None):
         try:
@@ -87,6 +88,8 @@ class Bridge:
                 raise ValueError("Use o seletor de pasta da biblioteca.")
             before = app.settings.snapshot()
             saved = app.settings.save(patch, p.get("keys"))
+            if saved["floating"] and not before["floating"]:
+                self._dismissed_pin = None
             if any(saved[k] != before[k] for k in ("mcpEnabled", "mcpPort")):
                 try:
                     if saved["mcpEnabled"]:
@@ -158,17 +161,25 @@ class Bridge:
     def _show_pin(self):
         import webview
         with self._pin_lock:
-            if self._pin:
+            key = self._app.recording
+            if self._pin or not key or self._dismissed_pin == key:
                 return
             self._pin = webview.create_window("AnotAI · Gravação", str(UI / "pin.html"), js_api=self,
                                               width=360, height=210, min_size=(295, 150), on_top=True,
                                               background_color="#f2f3f5")
+            pin = self._pin
+            def closed():
+                with self._pin_lock:
+                    if self._pin is pin:
+                        self._pin = None
+                        self._dismissed_pin = key
+            pin.events.closed += closed
 
     def _close_pin(self):
         with self._pin_lock:
             win, self._pin = self._pin, None
-            if win:
-                win.destroy()
+        if win:
+            win.destroy()
 
 
 def run(app, smoke_path=None, trial=""):
@@ -229,6 +240,5 @@ def run(app, smoke_path=None, trial=""):
         webview.start(smoke if smoke_path else None, gui="edgechromium", private_mode=True)
     finally:
         server.close()
-        if app.capture:
-            app.stop()
+        app.shutdown()
     return bridge._update if bridge._restart else None

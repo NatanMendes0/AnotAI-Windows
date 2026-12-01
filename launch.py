@@ -119,8 +119,7 @@ def main():
             try:
                 stdio(Protocol(app).reply)
             finally:
-                if app.capture:
-                    app.stop()
+                app.shutdown()
             return 0
         if opts.mcp_serve:
             server = LocalServer(app)
@@ -132,8 +131,7 @@ def main():
                 pass
             finally:
                 server.close()
-                if app.capture:
-                    app.stop()
+                app.shutdown()
             return 0
         candidate = run(app, trial=opts.trial or "")
     if candidate:

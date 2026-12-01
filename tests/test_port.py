@@ -2,7 +2,6 @@ import json
 from array import array
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from io import BytesIO
 from pathlib import Path
 import sys
 import tempfile
@@ -74,6 +73,17 @@ class PortTests(unittest.TestCase):
         self.app.delete(key)
         self.assertEqual(self.lib.list(), [])
         self.assertEqual(next((self.lib.root / "Lixeira").glob("*/mic.wav")).read_bytes(), b"audio")
+
+    def test_interrupted_library_copy_can_be_retried(self):
+        key = self.lib.create("Origem")["id"]
+        dest = self.tmp / "Destino"
+        with patch("anotai.library.shutil.copytree", side_effect=OSError("disco cheio")):
+            with self.assertRaises(OSError):
+                self.app.change_library(dest, copy=True)
+        self.assertEqual(list(dest.iterdir()), [])
+        self.assertIs(self.app.library, self.lib)
+        self.app.change_library(dest, copy=True)
+        self.assertEqual(self.app.library.get(key)["title"], "Origem")
 
     def test_tracks_resample_and_emit_independent_offsets(self):
         chunks = []

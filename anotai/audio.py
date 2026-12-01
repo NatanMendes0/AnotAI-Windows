@@ -31,6 +31,7 @@ class Track:
         self.frames = self.sent = 0
         self.state = None
         self.level = 0.0
+        self.last_signal = 0.0
         raw = stack.enter_context(path.open("x+b", buffering=0))
         self.wav = stack.enter_context(wave.open(raw, "wb"))
         self.wav.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
@@ -47,6 +48,7 @@ class Track:
         mono = audioop.tomono(data, 2, .5, .5) if self.channels == 2 else data
         pcm, self.state = audioop.ratecv(mono, 2, 1, self.rate, RATE, self.state)
         self.level = min(1.0, audioop.rms(pcm, 2) / 6000)
+        self.last_signal = time.monotonic()
         # WASAPI can omit callbacks while the output is silent. Keep both tracks on the active clock.
         expected_start = round(end_time * RATE) - len(pcm) // 2
         if expected_start - self.frames > RATE // 4:
@@ -134,6 +136,9 @@ class Capture:
             self.worker.start()
             self.resume()
         except BaseException:
+            if self.worker and self.worker.is_alive():
+                self.events.put(None)
+                self.worker.join()
             self.stack.close()
             raise
 
@@ -188,7 +193,9 @@ class Capture:
         return self.recorded
 
     def status(self):
+        now = time.monotonic()
         return {"seconds": self.elapsed(), "paused": self.running_since is None,
-                "levels": {k: t.level if self.running_since is not None else 0 for k, t in self.tracks.items()},
+                "levels": {k: t.level if self.running_since is not None and now - t.last_signal < .5 else 0
+                           for k, t in self.tracks.items()},
                 "warnings": self.warnings + ([self.error] if self.error else [])
                 + (["O disco não acompanhou a captura. Alguns trechos ficaram em silêncio."] if self.dropped else [])}
