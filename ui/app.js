@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const state = {data:null, page:"home", id:null, doc:null, note:"notes", side:"transcript",
   section:"Geral", folded:new Set(), archive:null, busy:new Set(), pendingAsk:new Map(), revision:-1, inspector:true,
-  recording:null, openWidth:null, dismissNotice:"", lastChatId:null, update:null};
+  recording:null, finalizing:null, openWidth:null, dismissNotice:"", lastChatId:null, update:null};
 const drafts = new Map();
 let writes = Promise.resolve(), refreshSerial = 0, searchTimer, toastTimer, repeatPoll;
 const fmt = n => {
@@ -195,7 +195,8 @@ async function loadMeeting(){
   const id=state.id;if(!id || state.page!=="meeting")return;
   const doc=await api("get",{id});if(id!==state.id||state.page!=="meeting")return;
   const previous=state.doc;state.doc=doc;
-  if(doc.enhancedMD && (!previous || !previous.enhancedMD && state.note==="notes") && state.recording!==id)state.note="summary";
+  const summaryArrived=Boolean(doc.enhancedMD && previous && previous.id===doc.id && previous.enhancedMD!==doc.enhancedMD);
+  if(doc.enhancedMD && (!previous || summaryArrived) && (state.recording!==id || state.finalizing===id))state.note="summary";
   if(document.activeElement!==$("title") || !previous)$("title").value=doc.title;
   if(!previous || (!drafts.has("edit:"+id+":notesMD") && $("notes").value===previous.notesMD))$("notes").value=doc.notesMD;
   if(!previous || (!drafts.has("edit:"+id+":chatDraft") && document.activeElement!==$("question")))$("question").value=doc.chatDraft||"";
@@ -205,13 +206,7 @@ async function loadMeeting(){
   choices($("template"),state.data.templates.map(t=>[t.id,t.name]),doc.templateID);
   $("summarize").querySelector("span").textContent=state.busy.has("summarize:"+id)?"Aprimorando…":doc.enhancedMD?"Reaprimorar":"Aprimorar com IA";
   $("summarize").disabled=state.busy.has("summarize:"+id) || !(doc.notesMD.trim() || doc.transcript.length);
-  if(doc.enhancedMD)renderMarkdown($("summary"),doc.enhancedMD);
-  else{
-    const emptyBox=el("div",null,"summary-empty");
-    emptyBox.append(el("p","Nenhum resumo por IA ainda.","pane-empty"),
-      action("Aprimorar com IA",()=>meetingJob("summarize","summarize",{},()=>{state.note="summary";}),"primary summary-cta","sparkles"));
-    $("summary").replaceChildren(emptyBox);
-  }
+  renderSummary(doc,summaryArrived);
   const seg=$("segments"),stick=seg.scrollHeight-seg.scrollTop-seg.clientHeight<55;
   seg.replaceChildren(...speechGroups(doc.transcript).map(s=>{
     const row=el("div",null,"seg"), label=el("div",null,"speech-head");
@@ -223,6 +218,29 @@ async function loadMeeting(){
   renderMeetingChat(doc);
   updateComposers();
   showTabs();if(state.note==="prompt")await loadPrompt();
+}
+function renderSummary(doc,animate=false){
+  const box=$("summary");
+  const summarizing=state.busy.has("summarize:"+doc.id) || (state.finalizing===doc.id && Boolean(state.data?.settings?.autoEnhance) && hasAI());
+  const summaryState=JSON.stringify([doc.id,summarizing,doc.enhancedMD||""]);
+  if(box.dataset.summaryState===summaryState)return;
+  box.dataset.summaryState=summaryState;
+  if(summarizing){
+    box.classList.remove("summary-reveal");
+    const loadingBox=el("div",null,"summary-empty summary-loading");
+    loadingBox.append(thinkingIndicator("Gerando resumo por IA…"),el("p","O resumo aparecerá aqui automaticamente.","small muted"));
+    box.replaceChildren(loadingBox);
+  }else if(doc.enhancedMD){
+    renderMarkdown(box,doc.enhancedMD);
+    box.classList.remove("summary-reveal");
+    if(animate){void box.offsetWidth;box.classList.add("summary-reveal");}
+  }else{
+    box.classList.remove("summary-reveal");
+    const emptyBox=el("div",null,"summary-empty");
+    emptyBox.append(el("p","Nenhum resumo por IA ainda.","pane-empty"),
+      action("Aprimorar com IA",()=>meetingJob("summarize","summarize",{},()=>{state.note="summary";}),"primary summary-cta","sparkles"));
+    box.replaceChildren(emptyBox);
+  }
 }
 function thinkingIndicator(label="Pensando…"){
   const row=el("div",null,"chat-thinking"), dots=el("span",null,"thinking-dots");
@@ -298,7 +316,11 @@ async function meetingJob(name,btn,args={},after){
   if(state.busy.has(busy))return;
   state.busy.add(busy);
   b.disabled=true;
-  if(name==="summarize")b.querySelector("span").textContent="Aprimorando…";
+  if(name==="summarize"){
+    b.querySelector("span").textContent="Aprimorando…";
+    state.note="summary";showTabs();
+    if(state.doc?.id===id)renderSummary(state.doc,false);
+  }
   if(name==="retranscribe"){b.classList.add("spinning");toast("Retranscrição iniciada…");}
   try{await flush();await api(name,{id,...args});await refresh();if(state.page==="meeting"&&state.id===id&&after)after();}
   finally{
@@ -308,7 +330,13 @@ async function meetingJob(name,btn,args={},after){
 }
 function status(s){
   const recording=Boolean(s.meeting),live=recording&&!s.finalizing;
+  const finalizingId=s.finalizing?s.meeting:null, enteredFinalizing=Boolean(finalizingId && state.finalizing!==finalizingId);
+  state.finalizing=finalizingId;
   if(state.recording!==(s.meeting||null)){state.recording=s.meeting||null;sidebar();}
+  if(enteredFinalizing && state.page==="meeting" && state.id===finalizingId){
+    state.note="summary";showTabs();
+    if(state.doc?.id===finalizingId)renderSummary(state.doc,false);
+  }
   $("record-bar").hidden=!recording;$("record").disabled=Boolean(s.finalizing || state.data.libraryProblem);$("record-menu").hidden=recording;
   $("record-menu").disabled=Boolean(state.data.libraryProblem);
   $("record").classList.toggle("is-recording",recording);
@@ -506,7 +534,13 @@ async function installUpdate(){
   finally{button.disabled=false;button.textContent="Atualizar";}
 }
 async function stopRecording(){
-  await flush();await api("stop");await refresh();await loadMeeting();
+  const stoppedId=state.recording;
+  await flush();await api("stop");
+  if(stoppedId && state.page==="meeting" && state.id===stoppedId){
+    state.finalizing=stoppedId;state.note="summary";showTabs();
+    if(state.doc?.id===stoppedId)renderSummary(state.doc,false);
+  }
+  await refresh();await loadMeeting();
 }
 function setupDivider(){
   const divider=$("divider"),split=$("split");

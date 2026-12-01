@@ -252,6 +252,9 @@ main, #meeting { gap: 12px }
 .pane-empty { padding: 24px 12px; color: var(--sub); text-align: center }
 .summary-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 32px 16px; text-align: center }
 .summary-empty .pane-empty { padding: 0 }
+.summary-loading .chat-thinking { justify-content: center; font-size: .96rem; color: var(--ink) }
+.summary-loading .small { max-width: 340px }
+.summary-reveal { animation: summary-in 280ms cubic-bezier(0.22, 1, 0.36, 1) }
 .summary-cta { padding: .72rem 1.4rem; min-height: 44px; font-size: 1.05rem; border-radius: 10px; gap: .55rem }
 
 .chat-log { display: flex; flex-direction: column; padding: 16px 12px; gap: 16px }
@@ -379,6 +382,7 @@ dialog::backdrop { background: #14171d52 }
 @keyframes rotate { to { transform: rotate(360deg) } }
 @keyframes pulse-dot { 0%, 100% { opacity: 1; transform: scale(1) } 50% { opacity: .45; transform: scale(.86) } }
 @keyframes view-in { from { opacity: 0; translate: 0 4px } to { opacity: 1; translate: 0 0 } }
+@keyframes summary-in { from { opacity: 0; translate: 0 8px } to { opacity: 1; translate: 0 0 } }
 @keyframes msg-in { from { opacity: 0; translate: 0 6px } to { opacity: 1; translate: 0 0 } }
 @keyframes dialog-in { from { opacity: 0; scale: .975; translate: 0 6px } to { opacity: 1; scale: 1; translate: 0 0 } }
 @keyframes backdrop-in { from { opacity: 0 } to { opacity: 1 } }
