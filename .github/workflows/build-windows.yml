@@ -98,8 +98,11 @@ jobs:
           $probe = Join-Path $env:RUNNER_TEMP 'interface.json'
           $p = Start-Process "$stage/AnotAI.exe" -WorkingDirectory $stage -ArgumentList "--ui-smoke ""$probe""" -Wait -PassThru
           Get-Content (Join-Path $env:RUNNER_TEMP 'interface.webview.log') -ErrorAction SilentlyContinue
+          if (!(Test-Path $probe)) { throw "O autoteste não gravou seu resultado (código $($p.ExitCode))." }
           $result = Get-Content $probe -Raw | ConvertFrom-Json
-          if ($p.ExitCode -ne 0 -or !$result.ok) { throw "Falha na interface: $($result.error)" }
+          if ($p.ExitCode -ne 0 -or !$result.ok -or $result.version -ne $env:ANOTAI_VERSION) {
+            throw "Falha na interface (código $($p.ExitCode), versão $($result.version)): $($result.error)"
+          }
       - name: Disponibilizar ZIP para download
         uses: actions/upload-artifact@v7
         with:

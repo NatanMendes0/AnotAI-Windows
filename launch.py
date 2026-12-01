@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 
 from anotai import VERSION
 from anotai.controller import Controller
@@ -71,8 +72,12 @@ def main():
     from anotai.desktop import run
     if opts.ui_smoke:
         out = Path(opts.ui_smoke).resolve()
-        with tempfile.TemporaryDirectory() as tmp:
-            run(Controller(Settings(Path(tmp) / "Perfil"), Library(Path(tmp) / "Biblioteca")), smoke_path=out)
+        try:
+            # WebView2 child processes can keep profile files open briefly after the window closes.
+            with tempfile.TemporaryDirectory(prefix="anotai-ui-", ignore_cleanup_errors=True) as tmp:
+                run(Controller(Settings(Path(tmp) / "Perfil"), Library(Path(tmp) / "Biblioteca")), smoke_path=out)
+        except Exception:
+            save_json(out, {"ok": False, "version": VERSION, "error": traceback.format_exc()})
         return 0 if (read_json(out) or {}).get("ok") else 1
     settings = Settings()
     if opts.transcribe:
