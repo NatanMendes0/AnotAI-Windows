@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import requests
@@ -25,7 +26,7 @@ class Bridge:
     def __init__(self, app, server):
         self._app = app
         self._server = server
-        self._win = self._pin = None
+        self._win = self._pin = self._quick_notes = None
         self._closing = False
         self._update = None
         self._restart = False
@@ -68,16 +69,14 @@ class Bridge:
                 self._tray.update_menu()
             return status
         if name == "pinStatus":
-            return app.status()
+            return {**app.status(), "quickNotes": self._quick_notes is not None}
         if name == "pinStyle":
             return {"settings": app.settings.snapshot()}
         if name == "pinNotes":
-            with self._pin_lock:
-                pin = self._pin
-            if pin is None:
-                raise ValueError("O controle de gravação está fechado.")
-            width, height = self._pin_size()
-            pin.resize(max(width, 330), max(height, 220)) if p.get("open") else pin.resize(width, height)
+            if p.get("open"):
+                self._toggle_quick_notes()
+            else:
+                self._close_quick_notes()
             return None
         if name == "get":
             return lib.get(key)
@@ -312,24 +311,47 @@ class Bridge:
         if window:
             window.destroy()
 
+    @staticmethod
+    def _screen_area(x, y):
+        import webview
+        screens = webview.screens
+        screen = next((s for s in screens if s.x <= x < s.x + s.width and s.y <= y < s.y + s.height), screens[0])
+        area = getattr(screen, "frame", None)
+        if area is not None and all(hasattr(area, attr) for attr in ("Left", "Top", "Right", "Bottom")):
+            return area.Left, area.Top, area.Right, area.Bottom
+        return screen.x, screen.y, screen.x + screen.width, screen.y + screen.height
+
+    @staticmethod
+    def _dpi_scale():
+        import ctypes
+        try:
+            return ctypes.windll.shcore.GetScaleFactorForDevice(0) / 100 or 1
+        except (AttributeError, OSError):
+            return 1
+
     def _show_pin(self):
         import webview
         with self._pin_lock:
             key = self._app.recording
             if self._pin or not key or self._dismissed_pin == key:
                 return
-            width, height = self._pin_size()
+            scale = self._dpi_scale()
+            width, height = 232, 44
             position = self._app.settings.snapshot()["pinPosition"].split(",")
             try:
                 x, y = map(int, position)
-                if not any(s.x <= x < s.x + s.width - 40 and s.y <= y < s.y + s.height - 40 for s in webview.screens):
-                    x = y = None
-            except (ValueError, AttributeError):
-                x = y = None
-            self._pin = webview.create_window("anotAI · Gravação", str(UI / "pin.html"), js_api=self,
-                                              width=width, height=height, x=x, y=y, min_size=(202, 40),
-                                              frameless=True, easy_drag=False, focus=True,
-                                              on_top=True, background_color="#f2f3f5")
+                left, top, right, bottom = self._screen_area(x, y)
+                if not (left <= x < right and top <= y < bottom):
+                    raise ValueError("Monitor indisponível")
+                x, y = min(x, right - width * scale), min(y, bottom - height * scale)
+            except ValueError:
+                _, top, right, _ = self._screen_area(self._win.x, self._win.y)
+                x, y = right - (width + 20) * scale, top + 20 * scale
+            url = self._win.get_current_url().rsplit("/", 1)[0] + "/pin.html"
+            self._pin = webview.create_window("Controle de gravação — anotAI", url, js_api=self,
+                                              width=width, height=height, x=round(x / scale), y=round(y / scale),
+                                              resizable=False, frameless=True, easy_drag=False, focus=False,
+                                              on_top=True, transparent=True)
             pin = self._pin
             def closed():
                 with self._pin_lock:
@@ -347,9 +369,39 @@ class Bridge:
                     self._pin_move.start()
             pin.events.moved += moved
 
-    def _pin_size(self):
-        scale = self._app.settings.snapshot()["zoom"] / 100
-        return max(224, round(232 * scale)), max(44, round(44 * scale))
+    def _toggle_quick_notes(self):
+        import webview
+        with self._pin_lock:
+            current = self._quick_notes
+            if not current:
+                pin = self._pin
+                if not pin or not self._app.recording:
+                    raise ValueError("O controle de gravação está fechado.")
+                scale = self._dpi_scale()
+                width, height = 360, 300
+                left, top, right, bottom = self._screen_area(pin.x + pin.width // 2, pin.y + pin.height // 2)
+                x = min(max(pin.x + (pin.width - width * scale) / 2, left), right - width * scale)
+                y = pin.y + pin.height + 10 * scale
+                if y + height * scale > bottom:
+                    y = max(top, pin.y - (height + 10) * scale)
+                window = webview.create_window("Anotações rápidas — anotAI", pin.get_current_url().split("#", 1)[0] + "#notes",
+                                               js_api=self, width=width, height=height, min_size=(280, 180),
+                                               x=round(x / scale), y=round(y / scale), on_top=True)
+                self._quick_notes = window
+
+                def closed():
+                    with self._pin_lock:
+                        if self._quick_notes is window:
+                            self._quick_notes = None
+                window.events.closed += closed
+                return
+        current.run_js("window.closeQuickNotes?.()")
+
+    def _close_quick_notes(self):
+        with self._pin_lock:
+            notes, self._quick_notes = self._quick_notes, None
+        if notes:
+            notes.destroy()
 
     def start_tray(self):
         import pystray
@@ -386,6 +438,7 @@ class Bridge:
         self._tray.run_detached()
 
     def _close_pin(self):
+        self._close_quick_notes()
         with self._pin_lock:
             win, self._pin = self._pin, None
         if win:
@@ -404,7 +457,7 @@ def run(app, smoke_path=None, trial=""):
     bridge = Bridge(app, server)
     bridge._trial = trial
     win = webview.create_window(f"anotAI v{VERSION}", str(UI / "index.html"), js_api=bridge,
-                                width=1280, height=820, min_size=(760, 520), background_color="#f2f3f5")
+                                width=1180, height=760, min_size=(760, 520), background_color="#f2f3f5")
     bridge._win = win
     def closing():
         if bridge._closing:
@@ -480,9 +533,39 @@ def run(app, smoke_path=None, trial=""):
                 time.sleep(.1)
             else:
                 raise RuntimeError("A nota criada pela interface não foi gravada na biblioteca.")
+            app.recording = rows[0]["id"]
+            app.capture = SimpleNamespace(status=lambda: {"paused": False, "sources": ["me"], "seconds": 1})
+            bridge._show_pin()
+            pin = bridge._pin
+            if not pin or not pin.events.loaded.wait(35):
+                raise RuntimeError("O controle flutuante não abriu.")
+            for _ in range(100):
+                if pin.evaluate_js("Boolean(window.anotaiPinReady)"):
+                    break
+                time.sleep(.15)
+            else:
+                raise RuntimeError("A interface do controle flutuante não iniciou.")
+            pin.evaluate_js("document.getElementById('quick-toggle').click()")
+            for _ in range(120):
+                notes = bridge._quick_notes
+                if notes and notes.events.loaded.is_set() and notes.evaluate_js("!document.getElementById('quick').disabled"):
+                    break
+                time.sleep(.15)
+            else:
+                raise RuntimeError("A janela de anotações rápidas não abriu.")
+            notes.evaluate_js("var n=document.getElementById('quick'); n.value='Anotação flutuante'; n.dispatchEvent(new Event('input')); document.getElementById('close-quick').click()")
+            for _ in range(80):
+                if bridge._quick_notes is None and app.library.get(app.recording)["notesMD"] == "Anotação flutuante":
+                    break
+                time.sleep(.1)
+            else:
+                raise RuntimeError("A anotação da janela flutuante não foi salva ao fechar.")
         except Exception as exc:
-            result["error"] = str(exc)
+            result = {"ok": False, "error": str(exc)}
         finally:
+            app.capture = app.recording = None
+            bridge._close_pin()
+            bridge._close_settings()
             save_json(smoke_path, result)
             bridge._closing = True
             win.destroy()

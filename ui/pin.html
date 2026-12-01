@@ -9,7 +9,7 @@
   <script defer src="presentation.js"></script><script defer src="pin.js"></script>
 </head>
 <body class="pin-window">
-  <header class="pin-bar">
+  <header class="pin-bar" id="pin-bar">
     <span class="drag-handle pywebview-drag-region" data-icon="grip" title="Arrastar o controle"></span>
     <span class="record-dot" aria-hidden="true"></span><time id="time">0:00</time>
     <div class="pin-sources">
@@ -18,11 +18,17 @@
     </div>
     <button id="pause" class="icon compact" data-icon="pause" aria-label="Pausar" title="Pausar"></button>
     <button id="stop" class="icon compact danger" data-icon="stop" aria-label="Parar" title="Parar e salvar"></button>
-    <button id="quick-toggle" class="icon compact" data-icon="note" aria-label="Abrir notas rápidas" title="Notas rápidas"></button>
+    <button id="quick-toggle" class="icon compact" data-icon="note" aria-label="Anotações rápidas" title="Anotações rápidas" aria-expanded="false"></button>
   </header>
   <section id="quick-panel" hidden>
-    <header class="row"><strong>Notas rápidas</strong><button id="open" class="icon compact subtle" data-icon="link" aria-label="Abrir no anotAI" title="Abrir no anotAI"></button></header>
-    <textarea id="quick" aria-label="Notas rápidas" placeholder="Anotações rápidas…" disabled></textarea>
+    <header class="row quick-head">
+      <strong>Anotações rápidas</strong>
+      <div class="quick-actions">
+        <button id="open" class="icon compact subtle" data-icon="link" aria-label="Abrir no anotAI" title="Abrir no anotAI"></button>
+        <button id="close-quick" class="icon compact subtle" data-icon="close" aria-label="Fechar anotações rápidas" title="Fechar"></button>
+      </div>
+    </header>
+    <textarea id="quick" aria-label="Anotações rápidas" placeholder="Anotações rápidas…" disabled></textarea>
     <p id="pin-state" class="small muted" role="status"></p>
   </section>
 </body>

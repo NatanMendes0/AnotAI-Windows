@@ -329,3 +329,70 @@ class PortTests(unittest.TestCase):
             with self.assertRaises(updater.UpdateError):
                 updater.extract_package(archive, self.tmp / "stage", "v1.0.0")
             self.assertFalse((self.tmp / "stage").exists())
+
+    def test_pin_and_quick_notes_window_lifecycle(self):
+        import sys
+        from types import SimpleNamespace
+        from anotai.desktop import Bridge
+
+        class Event:
+            def __init__(self):
+                self.handlers = []
+            def __iadd__(self, fn):
+                self.handlers.append(fn)
+                return self
+            def fire(self, *args):
+                for fn in list(self.handlers):
+                    fn(*args)
+
+        class FakeWindow:
+            def __init__(self, title, url, **kw):
+                self.title, self.url, self.kw = title, url, kw
+                self.x, self.y = kw.get("x", 100), kw.get("y", 100)
+                self.width, self.height = kw.get("width", 232), kw.get("height", 44)
+                self.events = SimpleNamespace(closed=Event(), moved=Event())
+                self.scripts = []
+                self.destroyed = False
+            def get_current_url(self):
+                return self.url
+            def run_js(self, script):
+                self.scripts.append(script)
+            def destroy(self):
+                self.destroyed = True
+                self.events.closed.fire()
+
+        created = []
+        screen = SimpleNamespace(x=0, y=0, width=1920, height=1080,
+                                 frame=SimpleNamespace(Left=0, Top=0, Right=1920, Bottom=1040))
+        fake_webview = SimpleNamespace(
+            screens=[screen],
+            create_window=lambda title, url, **kw: created.append(FakeWindow(title, url, **kw)) or created[-1],
+        )
+        doc = self.lib.create("Reunião ao vivo")
+        self.app.recording = doc["id"]
+        self.app.capture = SimpleNamespace(status=lambda: {"paused": False, "sources": ["me"], "seconds": 5})
+        bridge = Bridge(self.app, SimpleNamespace())
+        bridge._win = FakeWindow("anotAI", "http://127.0.0.1:9999/index.html", x=50, y=50)
+
+        with patch.dict(sys.modules, {"webview": fake_webview}):
+            bridge._show_pin()
+            self.assertEqual(len(created), 1)
+            self.assertTrue(created[0].url.endswith("/pin.html"))
+            self.assertFalse(bridge.call("pinStatus")["value"]["quickNotes"])
+            self.assertTrue(bridge.call("pinNotes", {"open": True})["ok"])
+            self.assertEqual(len(created), 2)
+            self.assertTrue(created[1].url.endswith("/pin.html#notes"))
+            self.assertTrue(bridge.call("pinStatus")["value"]["quickNotes"])
+            # Second toggle requests graceful JS flush/close instead of opening a duplicate window
+            self.assertTrue(bridge.call("pinNotes", {"open": True})["ok"])
+            self.assertEqual(len(created), 2)
+            self.assertEqual(created[1].scripts, ["window.closeQuickNotes?.()"])
+            self.assertTrue(bridge.call("pinNotes", {"open": False})["ok"])
+            self.assertTrue(created[1].destroyed)
+            self.assertFalse(bridge.call("pinStatus")["value"]["quickNotes"])
+            # Closing the pin also closes an open quick-notes window
+            self.assertTrue(bridge.call("pinNotes", {"open": True})["ok"])
+            self.assertEqual(len(created), 3)
+            bridge._close_pin()
+            self.assertTrue(created[0].destroyed)
+            self.assertTrue(created[2].destroyed)
