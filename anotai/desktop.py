@@ -1,10 +1,12 @@
 """WebView2 window and native Windows actions. JavaScript sees only Bridge.call."""
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import requests
@@ -200,8 +202,20 @@ def run(app, smoke_path=None, trial=""):
         if bridge._closing:
             return True
         try:
-            if win.evaluate_js("typeof window.requestQuit === 'function'"):
-                win.run_js("window.requestQuit()")
+            # Closing runs on the WinForms thread. The bridge call must run
+            # after this callback returns so WebView2 can process the script.
+            if win.events.loaded.is_set():
+                def request_quit():
+                    try:
+                        if win.evaluate_js("typeof window.requestQuit === 'function'"):
+                            win.run_js("window.requestQuit()")
+                            return
+                    except Exception:
+                        pass
+                    if not app.recording and not app.jobs:
+                        bridge._closing = True
+                        win.destroy()
+                threading.Thread(target=request_quit, daemon=True).start()
                 return False
         except Exception:
             pass
@@ -212,7 +226,9 @@ def run(app, smoke_path=None, trial=""):
         # Exercise the packaged renderer, bridge and persistence via the controls a user operates.
         result = {"ok": False}
         try:
-            for _ in range(200):
+            if not win.events.loaded.wait(75):
+                raise RuntimeError("O WebView2 não carregou a página inicial em 75 segundos.")
+            for _ in range(150):
                 if win.evaluate_js("Boolean(window.anotaiReady)"):
                     break
                 time.sleep(.15)
@@ -223,6 +239,8 @@ def run(app, smoke_path=None, trial=""):
                 if win.evaluate_js("!document.getElementById('meeting').hidden"):
                     break
                 time.sleep(.1)
+            else:
+                raise RuntimeError("A janela não abriu a nova reunião.")
             win.evaluate_js("var n=document.getElementById('notes'); n.value='Teste Windows'; n.dispatchEvent(new Event('input'))")
             for _ in range(80):
                 rows = app.library.list()
@@ -230,14 +248,33 @@ def run(app, smoke_path=None, trial=""):
                     result = {"ok": True, "version": VERSION}
                     break
                 time.sleep(.1)
+            else:
+                raise RuntimeError("A nota criada pela interface não foi gravada na biblioteca.")
         except Exception as exc:
             result["error"] = str(exc)
         finally:
             save_json(smoke_path, result)
             bridge._closing = True
             win.destroy()
+    # WebView2 otherwise uses a user-data directory next to its host executable.
+    # Keep that data in the user profile to support read-only install folders.
+    storage = app.settings.directory / "WebView2"
+    if smoke_path:
+        os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu")
+    log = (smoke_path.with_suffix(".webview.log").open("w", encoding="utf-8")
+           if smoke_path else nullcontext())
     try:
-        webview.start(smoke if smoke_path else None, gui="edgechromium", private_mode=True)
+        with log as stream:
+            logger = logging.getLogger("pywebview")
+            handler = logging.StreamHandler(stream) if stream else None
+            if handler:
+                logger.addHandler(handler)
+            try:
+                webview.start(smoke if smoke_path else None, gui="edgechromium", private_mode=False,
+                              storage_path=str(storage))
+            finally:
+                if handler:
+                    logger.removeHandler(handler)
     finally:
         server.close()
         app.shutdown()

@@ -92,11 +92,12 @@ jobs:
           $text = & "$stage/AnotAI-cli.exe" --transcribe vendor/whisper.cpp/samples/jfk.wav
           if ($LASTEXITCODE -ne 0 -or ($text -join ' ') -notmatch 'country') { throw "Falha ao transcrever JFK: $text" }
       - name: Abrir o WebView2 e salvar uma nota no executável extraído
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: |
           $stage = Join-Path $env:RUNNER_TEMP 'AnotAI extraído'
           $probe = Join-Path $env:RUNNER_TEMP 'interface.json'
           $p = Start-Process "$stage/AnotAI.exe" -WorkingDirectory $stage -ArgumentList "--ui-smoke ""$probe""" -Wait -PassThru
+          Get-Content (Join-Path $env:RUNNER_TEMP 'interface.webview.log') -ErrorAction SilentlyContinue
           $result = Get-Content $probe -Raw | ConvertFrom-Json
           if ($p.ExitCode -ne 0 -or !$result.ok) { throw "Falha na interface: $($result.error)" }
       - name: Disponibilizar ZIP para download
