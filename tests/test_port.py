@@ -396,3 +396,37 @@ class PortTests(unittest.TestCase):
             bridge._close_pin()
             self.assertTrue(created[0].destroyed)
             self.assertTrue(created[2].destroyed)
+
+    def test_ui_equalizer_is_fixed_and_meeting_chat_title_matches(self):
+        import shutil
+        import subprocess
+
+        ui_dir = Path(__file__).resolve().parents[1] / "ui"
+        html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Perguntar à IA sobre a reunião atual", html)
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js indisponível para testar presentation.js")
+
+        script = """
+        const fs = require('fs');
+        const vm = require('vm');
+        const code = fs.readFileSync(process.argv[1], 'utf8');
+        const ctx = {};
+        vm.runInNewContext(code, ctx);
+        const silence = ctx.equalizerBarLevels([0.5, 0.2, 0.0], 16);
+        const compactSilence = ctx.equalizerBarLevels([0.5, 0.0], 9);
+        const sameCurrentA = ctx.equalizerBarLevels([0.9, 0.1, 0.1, 0.45], 16);
+        const sameCurrentB = ctx.equalizerBarLevels([0.0, 0.1, 0.1, 0.45], 16);
+        const active = ctx.equalizerBarLevels([0.2, 0.3, 0.6], 16);
+        console.log(JSON.stringify({silence, compactSilence, sameCurrentA, sameCurrentB, active}));
+        """
+        out = subprocess.check_output([node, "-e", script, str(ui_dir / "presentation.js")], text=True)
+        data = json.loads(out)
+        self.assertEqual(data["silence"], [0] * 16)
+        self.assertEqual(data["compactSilence"], [0] * 9)
+        self.assertEqual(data["sameCurrentA"], data["sameCurrentB"])
+        self.assertEqual(len(data["active"]), 16)
+        self.assertTrue(all(0.08 <= v <= 1.0 for v in data["active"]))
+        self.assertGreater(max(data["active"][6:10]), min(data["active"][0], data["active"][-1]))

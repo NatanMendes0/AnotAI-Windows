@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const state = {data:null, page:"home", id:null, doc:null, note:"notes", side:"transcript",
-  section:"Geral", folded:new Set(), archive:null, busy:new Set(), revision:-1, inspector:true,
+  section:"Geral", folded:new Set(), archive:null, busy:new Set(), pendingAsk:new Map(), revision:-1, inspector:true,
   recording:null, openWidth:null, dismissNotice:"", lastChatId:null, update:null};
 const drafts = new Map();
 let writes = Promise.resolve(), refreshSerial = 0, searchTimer, toastTimer, repeatPoll;
@@ -69,6 +69,10 @@ function enter(title,label,value="") {
     dialog.addEventListener("close",()=>resolve(dialog.returnValue==="save"?$("entry-value").value:null),{once:true});
   });
 }
+function clearDraft(id) {
+  const item=drafts.get(id);
+  if(item){ clearTimeout(item.timer); drafts.delete(id); }
+}
 function draft(name,key,field,value) {
   const id=name+":"+key+":"+field;
   const old=drafts.get(id); if(old) clearTimeout(old.timer);
@@ -114,7 +118,7 @@ function sidebar() {
       if(state.folded.has(categoryId)) state.folded.delete(categoryId); else state.folded.add(categoryId);
       sidebar();
       await saveSetting({collapsedCategories:[...state.folded].sort().join(",")});
-    },"",folded?"chevron":"down");
+    },"","chevron");
     toggle.append(el("span",c.name,"category-name"));
     if(rows.some(m=>m.id===state.recording))toggle.append(el("i",null,"record-dot"));
     toggle.setAttribute("aria-expanded",String(!folded));row.append(toggle);
@@ -213,9 +217,29 @@ async function loadMeeting(){
   }));
   if(!doc.transcript.length)seg.append(el("p",state.recording===id?"A transcrição aparecerá conforme o áudio for processado.":"Sem transcrição","pane-empty"));
   if(stick)seg.scrollTop=seg.scrollHeight;
-  if(!previous||JSON.stringify(previous.chat)!==JSON.stringify(doc.chat))renderMessages($("messages"),doc.chat,"Pergunte sobre decisões, pendências ou próximos passos.");
+  renderMeetingChat(doc);
   updateComposers();
   showTabs();if(state.note==="prompt")await loadPrompt();
+}
+function thinkingIndicator(label="Pensando…"){
+  const row=el("div",null,"chat-thinking"), dots=el("span",null,"thinking-dots");
+  dots.setAttribute("aria-hidden","true");
+  dots.append(el("i"),el("i"),el("i"));
+  row.setAttribute("role","status");
+  row.append(dots,el("span",label));
+  return row;
+}
+function renderMeetingChat(doc){
+  const box=$("messages"), pending=state.pendingAsk.get(doc.id);
+  const list=[...(doc.chat||[]), ...(pending?[{role:"user",...pending}]:[])];
+  const chatState=JSON.stringify([doc.id,list,Boolean(pending)]);
+  if(box.dataset.chatState===chatState)return;
+  box.dataset.chatState=chatState;
+  renderMessages(box,list,"Pergunte sobre decisões, pendências ou próximos passos.");
+  if(pending){
+    box.append(thinkingIndicator("Pensando…"));
+    box.scrollTop=box.scrollHeight;
+  }
 }
 function renderMessages(box,messages,empty){
   const hadMessages=box.querySelector(".chat-message")!==null;
@@ -321,7 +345,7 @@ async function poll(){
     }
     if(justStarted && state.id!==s.meeting && !state.busy.has("iniciar"))await openMeeting(s.meeting);
   }catch(e){toast(e.message);}
-  finally{repeatPoll=setTimeout(poll,state.recording?100:750);}
+  finally{repeatPoll=setTimeout(poll,state.recording?100:(state.busy.size?300:750));}
 }
 
 async function assistant(actionName="list",id="",text=""){
@@ -374,8 +398,9 @@ function drawChats(){
     state.lastChatId=selectedID;
     renderMessages(messages,c?.messages || [],"Pergunte sobre suas reuniões.");
     if(c?.awaitingResponse){
-      const status=el("p",c.workingTool?"Consultando "+c.workingTool+"…":"Pensando…","small muted");
-      status.setAttribute("role","status");messages.append(status);
+      const status=thinkingIndicator(c.workingTool?"Consultando "+c.workingTool+"…":"Pensando…");
+      messages.append(status);
+      status.scrollIntoView({block:"end",behavior:"instant"});
     }else if(c?.responseError){
       const failure=el("div",null,"chat-error");
       failure.append(el("p",c.responseError),action("Tentar novamente",()=>sendAssistant(true),"","refresh"));
@@ -431,12 +456,28 @@ async function sendAssistant(retry=false){
   }
   const text=$("assistant-input").value.trim();
   if((!retry && !text)||!hasAI())return;
-  state.busy.add("assistant:"+id);updateComposers();
+  clearDraft("conversation:"+id+":draft");
+  if(!retry) $("assistant-input").value="";
+  const conv=state.archive?.conversations.find(c=>c.id===id);
+  if(conv){
+    if(!retry){
+      conv.messages.push({role:"user",text,date:new Date().toISOString()});
+      conv.draft="";
+      if(conv.messages.length===1 && conv.title==="Nova conversa") conv.title=text.split("\n")[0].slice(0,55);
+    }
+    conv.awaitingResponse=true; conv.responseError=null; conv.workingTool=null; conv.updatedAt=new Date().toISOString();
+  }
+  state.busy.add("assistant:"+id);
+  drawChats();
   try{
     await flush();
     await api("assistant",{id,text,retry});
-    if(!retry && id===state.archive.selectedID && $("assistant-input").value.trim()===text)$("assistant-input").value="";
     await flush();
+  }catch(e){
+    if(!retry && id===state.archive?.selectedID && !$("assistant-input").value.trim()){
+      $("assistant-input").value=text;
+    }
+    throw e;
   }finally{
     state.busy.delete("assistant:"+id);
     await assistant();
@@ -584,10 +625,26 @@ async function init(){
     e.preventDefault();
     const text=$("question").value.trim(),id=state.id;
     run(async()=>{
-      if(!text||!hasAI())return;
-      await meetingJob("ask","ask-send",{text});
-      if(state.id===id && $("question").value.trim()===text)$("question").value="";
+      if(!text||!hasAI()||!id||state.busy.has("ask:"+id))return;
+      clearDraft("edit:"+id+":chatDraft");
+      $("question").value="";
+      state.pendingAsk.set(id,{text,date:new Date().toISOString()});
+      state.busy.add("ask:"+id);
       updateComposers();
+      if(state.doc?.id===id) renderMeetingChat(state.doc);
+      try{
+        await flush();
+        await api("ask",{id,text});
+        await refresh();
+      }catch(err){
+        if(state.id===id && !$("question").value.trim()) $("question").value=text;
+        throw err;
+      }finally{
+        state.pendingAsk.delete(id);
+        state.busy.delete("ask:"+id);
+        if(state.page==="meeting" && state.id===id) await loadMeeting();
+        else updateComposers();
+      }
     });
   };
   $("assistant-form").onsubmit=e=>{e.preventDefault();run(sendAssistant);};

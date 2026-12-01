@@ -43,8 +43,8 @@ window.addEventListener("pywebviewready", async () => {
           }
         }
       } else {
-        setMeter($("pin-mic"), status.paused ? [] : status.meters?.me, status.sources?.includes("me"));
-        setMeter($("pin-system"), status.paused ? [] : status.meters?.them, status.sources?.includes("them"));
+        setMeter($("pin-mic"), status.paused ? [] : status.meters?.me, status.sources?.includes("me"), true);
+        setMeter($("pin-system"), status.paused ? [] : status.meters?.them, status.sources?.includes("them"), true);
         const elapsed = Math.floor(status.seconds || 0);
         $("time").textContent = Math.floor(elapsed / 60) + ":" + String(elapsed % 60).padStart(2, "0");
         const pause = status.paused ? "Retomar" : "Pausar";

@@ -40,13 +40,14 @@
   --success: #83cba1;
 }
 * { box-sizing: border-box }
-body { margin: 0; color: var(--ink); background: var(--bg) }
+body { margin: 0; color: var(--ink); background: var(--bg); transition: background-color 180ms ease, color 180ms ease }
 [hidden] { display: none !important }
 button, input, textarea, select { font: inherit; color: inherit }
 button, input, textarea, select {
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--panel);
+  transition: background-color 170ms ease, border-color 170ms ease, color 170ms ease, opacity 170ms ease;
 }
 button {
   display: inline-flex;
@@ -57,7 +58,7 @@ button {
   padding: .35rem .65rem;
   cursor: pointer;
   line-height: 1.28;
-  transition: background-color 170ms ease, opacity 170ms ease, color 170ms ease, scale 150ms ease;
+  transition: background-color 170ms ease, border-color 170ms ease, opacity 170ms ease, color 170ms ease, scale 150ms ease;
 }
 button:hover { background: var(--soft) }
 button:active:not(:disabled) { scale: .975 }
@@ -81,7 +82,7 @@ time { font-variant-numeric: tabular-nums }
 .icon.compact { min-width: 1.7rem; min-height: 1.7rem; padding: .24rem; font-size: .85rem }
 .selected { color: var(--accent); background: var(--selected) }
 .selected:hover { background: var(--selected) }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; min-width: 0 }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; min-width: 0; transition: background-color 180ms ease, border-color 180ms ease }
 .small, .metadata, .muted { color: var(--sub) }
 .small { font-size: .81rem }
 .metadata { font-size: .89rem }
@@ -138,6 +139,8 @@ time { font-variant-numeric: tabular-nums }
   flex: 1; justify-content: flex-start; text-align: left;
   color: var(--sub); font-size: .81rem; font-weight: 700; text-transform: uppercase;
 }
+.category-row button:first-child .glyph { transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1) }
+.category-row button:first-child[aria-expanded=true] .glyph { transform: rotate(90deg) }
 .category-row button .category-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .category-row .category-option { font-size: .91rem }
 .meeting-item {
@@ -151,8 +154,9 @@ time { font-variant-numeric: tabular-nums }
   width: .54rem; height: .54rem; border-radius: 50%;
   background: var(--faint); flex: none;
 }
-.record-dot { background: var(--stop) }
-.side-foot { background: var(--soft); border-top: 1px solid var(--line); padding: 7px 9px 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px }
+.record-dot { background: var(--stop); animation: pulse-dot 1.8s ease-in-out infinite }
+.record-pill.paused .record-dot { animation: none; background: var(--faint) }
+.side-foot { background: var(--soft); border-top: 1px solid var(--line); padding: 7px 9px 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; transition: background-color 180ms ease, border-color 180ms ease }
 .connection { color: var(--sub); font-size: .81rem; display: flex; min-width: 0; align-items: center; gap: .4rem; padding-inline: 2px }
 .connection i.ready { background: var(--success) }
 .connection span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
@@ -209,8 +213,8 @@ main, #meeting { gap: 12px }
 .tabs button.selected { background: var(--selected); color: var(--accent); font-weight: 650 }
 #export { flex-shrink: 0; font-size: .91rem }
 .inspector-bar { padding-inline: 8px }
-#side-tabs { flex: 1 }
-#side-tabs button { flex: 1; padding-inline: 4px }
+#side-tabs { flex: 1; min-width: 0 }
+#side-tabs button { flex: 0 1 auto; text-align: center; line-height: 1.2; padding-inline: .55rem }
 #retranscribe { flex-shrink: 0; min-width: 1.8rem; min-height: 1.8rem; color: var(--sub); font-size: .9rem }
 #notes { width: 100%; flex: 1; padding: 18px; border: 0; border-radius: 0; resize: none; line-height: 1.62; font-size: 1.05rem }
 #notes:focus-visible { outline-offset: -2px }
@@ -302,8 +306,9 @@ main, #meeting { gap: 12px }
 .source-meter { color: var(--sub); font-size: .89rem }
 .source-meter > .glyph { color: var(--accent) }
 .source-meter.inactive { opacity: .58 }
-.meter-bars { display: inline-flex; align-items: center; gap: 2px; height: 20px; color: var(--accent) }
-.meter-bars i { width: 2px; border-radius: 1px; height: calc(2px + 17px * var(--level,0)); opacity: calc(.35 + .65 * var(--level,0)); background: currentColor }
+.meter-bars { display: inline-flex; align-items: center; gap: 3px; height: 22px; color: var(--accent) }
+.meter-bars i { width: 3px; border-radius: 999px; height: calc(3px + 19px * var(--level, 0)); opacity: .28; background: currentColor; transition: height 100ms ease-out, opacity 100ms ease-out }
+.meter-bars i.active { opacity: .95 }
 .record-processing { margin-left: auto; color: var(--sub); font-size: .87rem }
 .record-consent { display: flex; align-items: flex-start; gap: 6px; color: var(--sub); font-size: .86rem; border-top: 1px solid var(--line); padding: 8px 16px }
 .callout { display: flex; align-items: center; gap: 8px; padding: 7px 12px }
@@ -361,8 +366,34 @@ dialog::backdrop { background: #14171d52 }
 .secret-input { -webkit-text-security: disc }
 .chat-error { color: var(--danger); display: grid; max-width: 730px; width: 100%; gap: .5rem }
 .chat-error button { justify-self: start }
+.chat-thinking { display: inline-flex; align-items: center; gap: .5rem; max-width: 730px; width: 100%; color: var(--sub); font-size: .86rem; padding: .2rem 0 }
+.thinking-dots { display: inline-flex; align-items: center; gap: 3px }
+.thinking-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); opacity: .35; animation: thinking-pulse 1.2s ease-in-out infinite }
+.thinking-dots i:nth-child(2) { animation-delay: .18s }
+.thinking-dots i:nth-child(3) { animation-delay: .36s }
+@keyframes thinking-pulse { 0%, 80%, 100% { opacity: .28; transform: scale(.85) } 40% { opacity: 1; transform: scale(1) } }
 .spinning .glyph { animation: rotate 1s linear infinite }
 @keyframes rotate { to { transform: rotate(360deg) } }
+@keyframes pulse-dot { 0%, 100% { opacity: 1; transform: scale(1) } 50% { opacity: .45; transform: scale(.86) } }
+@keyframes view-in { from { opacity: 0; translate: 0 4px } to { opacity: 1; translate: 0 0 } }
+@keyframes msg-in { from { opacity: 0; translate: 0 6px } to { opacity: 1; translate: 0 0 } }
+@keyframes dialog-in { from { opacity: 0; scale: .975; translate: 0 6px } to { opacity: 1; scale: 1; translate: 0 0 } }
+@keyframes backdrop-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes toast-in { from { opacity: 0; translate: -50% 8px } to { opacity: 1; translate: -50% 0 } }
+@keyframes banner-in { from { opacity: 0; translate: 0 -4px } to { opacity: 1; translate: 0 0 } }
+.page:not([hidden]), #notes:not([hidden]), #summary-pane:not([hidden]), #prompt-pane:not([hidden]),
+#transcript-pane:not([hidden]), #chat-pane:not([hidden]), #settings-content > * {
+  animation: view-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.chat-message, .chat-thinking, .chat-error { animation: msg-in 200ms cubic-bezier(0.22, 1, 0.36, 1) }
+#record-bar:not([hidden]), #record-notice:not([hidden]), #update-banner:not([hidden]) {
+  animation: banner-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+dialog[open] { animation: dialog-in 180ms cubic-bezier(0.22, 1, 0.36, 1) }
+dialog[open]::backdrop { animation: backdrop-in 180ms ease }
+.search-box, .pane-bar, .chat-composer, #history, .conversation-row, .meeting-item, .record-pill, .source-meter, #divider {
+  transition: background-color 170ms ease, border-color 170ms ease, color 170ms ease, opacity 170ms ease;
+}
 #entry { width: 345px }
 #entry form { display: grid; gap: .65rem }
 #menu { min-width: 235px }
@@ -376,6 +407,7 @@ dialog::backdrop { background: #14171d52 }
   color: var(--on-action); background: var(--action); border-radius: 30px; box-shadow: 0 4px 14px #0003;
   z-index: 9;
 }
+#toast:not([hidden]) { animation: toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1) }
 @media (max-width: 1050px) {
   .pane-bar { flex-wrap: wrap; }
   .tabs button { padding-inline: .42rem }
