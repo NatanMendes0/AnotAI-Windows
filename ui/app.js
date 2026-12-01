@@ -206,9 +206,12 @@ async function loadMeeting(){
   $("summarize").querySelector("span").textContent=state.busy.has("summarize:"+id)?"Aprimorando…":doc.enhancedMD?"Reaprimorar":"Aprimorar com IA";
   $("summarize").disabled=state.busy.has("summarize:"+id) || !(doc.notesMD.trim() || doc.transcript.length);
   if(doc.enhancedMD)renderMarkdown($("summary"),doc.enhancedMD);
-  else $("summary").replaceChildren(el("p","Nenhum resumo por IA ainda.","pane-empty"),
-    action("Aprimorar com IA",()=>meetingJob("summarize","summarize",{},()=>{state.note="summary";}),"primary","sparkles"),
-    action("Abrir prompt para resumo",async()=>{state.note="prompt";showTabs();await loadPrompt();},"link"));
+  else{
+    const emptyBox=el("div",null,"summary-empty");
+    emptyBox.append(el("p","Nenhum resumo por IA ainda.","pane-empty"),
+      action("Aprimorar com IA",()=>meetingJob("summarize","summarize",{},()=>{state.note="summary";}),"primary summary-cta","sparkles"));
+    $("summary").replaceChildren(emptyBox);
+  }
   const seg=$("segments"),stick=seg.scrollHeight-seg.scrollTop-seg.clientHeight<55;
   seg.replaceChildren(...speechGroups(doc.transcript).map(s=>{
     const row=el("div",null,"seg"), label=el("div",null,"speech-head");

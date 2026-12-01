@@ -250,6 +250,9 @@ main, #meeting { gap: 12px }
 .seg time { color: var(--sub); font-variant-numeric: tabular-nums }
 .seg p { margin: 0; white-space: pre-wrap }
 .pane-empty { padding: 24px 12px; color: var(--sub); text-align: center }
+.summary-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 32px 16px; text-align: center }
+.summary-empty .pane-empty { padding: 0 }
+.summary-cta { padding: .72rem 1.4rem; min-height: 44px; font-size: 1.05rem; border-radius: 10px; gap: .55rem }
 
 .chat-log { display: flex; flex-direction: column; padding: 16px 12px; gap: 16px }
 #messages { justify-content: safe end }
