@@ -1,10 +1,11 @@
-html, body.pin-window { background: transparent }
+html, body.pin-window { background: var(--panel) }
 .pin-window { height: 100dvh; overflow: hidden; display: flex; flex-direction: column }
-.pin-window.notes-mode { background: var(--panel) }
-.pin-bar { height: 100%; min-height: 42px; display: flex; align-items: center; gap: 4px; padding: 4px 5px; flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; transition: background-color 170ms ease, border-color 170ms ease }
-.drag-handle { color: var(--sub); cursor: move; display: grid; place-items: center; min-width: 12px; height: 26px }
+.pin-bar { height: 100%; min-height: 42px; display: flex; align-items: center; gap: 4px; padding: 4px 5px; flex: none; background: var(--panel); border: 1px solid var(--line); transition: background-color 170ms ease, border-color 170ms ease }
+.pin-drag { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 5px; cursor: move; user-select: none; -webkit-user-select: none }
+.pin-drag * { pointer-events: none }
+.drag-handle { color: var(--sub); display: grid; place-items: center; min-width: 12px; height: 26px }
 .pin-bar time { font-size: .83rem; font-weight: 650; min-width: 28px }
-.pin-sources { display: flex; gap: 5px; margin-right: auto }
+.pin-sources { display: flex; gap: 6px; margin-left: auto; margin-right: 2px }
 .pin-sources .source-meter { gap: 2px }
 .pin-sources .glyph { width: .85em }
 .pin-sources .meter-bars { gap: 2px; height: 12px }

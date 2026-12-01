@@ -10,11 +10,13 @@
 </head>
 <body class="pin-window">
   <header class="pin-bar" id="pin-bar">
-    <span class="drag-handle pywebview-drag-region" data-icon="grip" title="Arrastar o controle"></span>
-    <span class="record-dot" aria-hidden="true"></span><time id="time">0:00</time>
-    <div class="pin-sources">
-      <span class="source-meter" data-icon="mic"><span id="pin-mic" class="meter-bars" aria-label="Nível do microfone"></span></span>
-      <span class="source-meter" data-icon="sound"><span id="pin-system" class="meter-bars" aria-label="Nível do áudio do computador"></span></span>
+    <div class="pin-drag pywebview-drag-region" title="Arrastar o controle">
+      <span class="drag-handle" data-icon="grip" aria-hidden="true"></span>
+      <span class="record-dot" aria-hidden="true"></span><time id="time">0:00</time>
+      <div class="pin-sources">
+        <span class="source-meter" data-icon="mic"><span id="pin-mic" class="meter-bars" aria-label="Nível do microfone"></span></span>
+        <span class="source-meter" data-icon="sound"><span id="pin-system" class="meter-bars" aria-label="Nível do áudio do computador"></span></span>
+      </div>
     </div>
     <button id="pause" class="icon compact" data-icon="pause" aria-label="Pausar" title="Pausar"></button>
     <button id="stop" class="icon compact danger" data-icon="stop" aria-label="Parar" title="Parar e salvar"></button>

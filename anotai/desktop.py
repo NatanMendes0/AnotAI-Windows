@@ -336,8 +336,10 @@ class Bridge:
             if self._pin or not key or self._dismissed_pin == key:
                 return
             scale = self._dpi_scale()
-            width, height = 232, 44
-            position = self._app.settings.snapshot()["pinPosition"].split(",")
+            width, height = 268, 44
+            cfg = self._app.settings.snapshot()
+            bg = "#171717" if cfg["theme"] == "dark" else "#ffffff"
+            position = cfg["pinPosition"].split(",")
             try:
                 x, y = map(int, position)
                 left, top, right, bottom = self._screen_area(x, y)
@@ -350,8 +352,8 @@ class Bridge:
             url = self._win.get_current_url().rsplit("/", 1)[0] + "/pin.html"
             self._pin = webview.create_window("Controle de gravação — anotAI", url, js_api=self,
                                               width=width, height=height, x=round(x / scale), y=round(y / scale),
-                                              resizable=False, frameless=True, easy_drag=False, focus=False,
-                                              on_top=True, transparent=True)
+                                              resizable=False, frameless=True, easy_drag=False, focus=True,
+                                              on_top=True, background_color=bg)
             pin = self._pin
             def closed():
                 with self._pin_lock:
@@ -534,7 +536,17 @@ def run(app, smoke_path=None, trial=""):
             else:
                 raise RuntimeError("A nota criada pela interface não foi gravada na biblioteca.")
             app.recording = rows[0]["id"]
-            app.capture = SimpleNamespace(status=lambda: {"paused": False, "sources": ["me"], "seconds": 1})
+            class FakeCapture:
+                def __init__(self):
+                    self.running_since = time.monotonic()
+                def pause(self):
+                    self.running_since = None
+                def resume(self):
+                    self.running_since = time.monotonic()
+                def status(self):
+                    return {"paused": self.running_since is None, "sources": ["me", "them"],
+                            "meters": {"me": [0.4], "them": [0.3]}, "seconds": 1}
+            app.capture = FakeCapture()
             bridge._show_pin()
             pin = bridge._pin
             if not pin or not pin.events.loaded.wait(35):
@@ -545,7 +557,47 @@ def run(app, smoke_path=None, trial=""):
                 time.sleep(.15)
             else:
                 raise RuntimeError("A interface do controle flutuante não iniciou.")
-            pin.evaluate_js("document.getElementById('quick-toggle').click()")
+            if sys.platform == "win32":
+                import ctypes
+                user32 = ctypes.windll.user32
+                time.sleep(.25)
+                def pin_point(selector):
+                    rect = pin.evaluate_js(
+                        f"(() => {{ var r = document.querySelector({json.dumps(selector)}).getBoundingClientRect();"
+                        f" return {{x: r.left + r.width / 2, y: r.top + r.height / 2, vw: window.innerWidth, vh: window.innerHeight}}; }})()"
+                    )
+                    return round(pin.x + rect["x"] * (pin.width / rect["vw"])), round(pin.y + rect["y"] * (pin.height / rect["vh"]))
+                sx, sy = pin_point(".pin-drag")
+                start_x, start_y = pin.x, pin.y
+                user32.SetCursorPos(sx, sy)
+                user32.mouse_event(2, 0, 0, 0, 0)
+                for step in range(1, 7):
+                    time.sleep(.03)
+                    user32.SetCursorPos(sx - round(70 * step / 6), sy + round(45 * step / 6))
+                time.sleep(.03)
+                user32.mouse_event(4, 0, 0, 0, 0)
+                for _ in range(30):
+                    if abs(pin.x - start_x) >= 20 or abs(pin.y - start_y) >= 20:
+                        break
+                    time.sleep(.1)
+                else:
+                    raise RuntimeError("O controle flutuante não pôde ser arrastado.")
+                def click_pin(selector):
+                    cx, cy = pin_point(selector)
+                    user32.SetCursorPos(cx, cy)
+                    user32.mouse_event(2, 0, 0, 0, 0)
+                    time.sleep(.02)
+                    user32.mouse_event(4, 0, 0, 0, 0)
+                click_pin("#pause")
+                for _ in range(30):
+                    if app.capture.running_since is None:
+                        break
+                    time.sleep(.1)
+                else:
+                    raise RuntimeError("O botão pausar do controle flutuante não respondeu ao clique.")
+                click_pin("#quick-toggle")
+            else:
+                pin.evaluate_js("document.getElementById('quick-toggle').click()")
             for _ in range(120):
                 notes = bridge._quick_notes
                 if notes and notes.events.loaded.is_set() and notes.evaluate_js("!document.getElementById('quick').disabled"):
