@@ -11,9 +11,10 @@ from pathlib import Path
 
 import requests
 
-from . import VERSION, ai, audio, updater
-from .library import atomic_write, save_json, transcript_text
+from . import REPOSITORY, VERSION, ai, audio, transcription, updater
+from .library import atomic_write, obsidian_markdown, save_json, transcript_text
 from .mcp import LocalServer
+from .settings import KEY_NAMES
 
 UI = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])) / "ui"
 
@@ -29,6 +30,9 @@ class Bridge:
         self._trial = ""
         self._pin_lock = threading.RLock()
         self._dismissed_pin = None
+        self._pin_move = None
+        self._tray = None
+        self._tray_state = None
 
     def call(self, name, args=None):
         try:
@@ -41,6 +45,7 @@ class Bridge:
         key = p.get("id", "")
         if name == "overview":
             data = app.overview(p.get("query", ""))
+            data["updateCheck"] = bool(getattr(sys, "frozen", False) and not self._trial)
             if self._trial:
                 updater.mark_ready(updater.install_root(), Path(sys.executable), VERSION, self._trial)
             return data
@@ -50,13 +55,32 @@ class Bridge:
                 self._show_pin()
             elif self._pin:
                 self._close_pin()
+            tray_state = bool(status["meeting"]), bool(status.get("paused")), status["finalizing"]
+            if self._tray and self._tray_state != tray_state:
+                self._tray_state = tray_state
+                self._tray.update_menu()
             return status
+        if name == "pinStatus":
+            return app.status()
+        if name == "pinStyle":
+            return {"settings": app.settings.snapshot()}
+        if name == "pinNotes":
+            with self._pin_lock:
+                pin = self._pin
+            if pin is None:
+                raise ValueError("O controle de gravação está fechado.")
+            width, height = self._pin_size()
+            pin.resize(max(width, 330), max(height, 220)) if p.get("open") else pin.resize(width, height)
+            return None
         if name == "get":
             return lib.get(key)
         if name == "new":
             return lib.create(p.get("title", ""), p.get("category"))["id"]
+        if name == "finishSetup":
+            app.settings.save({"setupComplete": True})
+            return lib.seed_welcome()
         if name == "record":
-            return app.start(p.get("category"))
+            return app.start(p.get("category"), system_audio=p.get("systemAudio"))
         if name == "pause":
             return app.toggle_pause()
         if name == "stop":
@@ -68,12 +92,11 @@ class Bridge:
         if name == "category":
             return lib.category(p["name"], key or None)
         if name == "template":
-            return lib.save_template(p["name"], p["headings"], key or None)
+            return lib.save_template(p["name"], p["headings"], key or None, p.get("description", ""))
         if name == "summarize":
             return app.summarize(key)
         if name == "prompt":
-            doc = lib.get(key)
-            return ai.summary_prompt(doc, lib.template(doc["templateID"]))
+            return ai.minutes_prompt(lib.get(key))
         if name == "retranscribe":
             return app.retranscribe(key)
         if name == "ask":
@@ -81,21 +104,26 @@ class Bridge:
         if name == "conversation":
             return app.conversation(p["action"], key, p.get("text", ""))
         if name == "assistant":
-            return app.assistant(key, p["text"])
+            return app.assistant(key, p["text"], retry=p.get("retry", False))
+        if name == "assistantCancel":
+            return app.cancel_assistant(key)
         if name == "devices":
             return audio.devices()
         if name == "settings":
             patch = p.get("patch", {})
             if "library" in patch:
                 raise ValueError("Use o seletor de pasta da biblioteca.")
+            for field in ("ollamaURL", "openaiURL"):
+                if field in patch:
+                    patch[field] = ai.endpoint(patch[field])
             before = app.settings.snapshot()
             saved = app.settings.save(patch, p.get("keys"))
             if saved["floating"] and not before["floating"]:
                 self._dismissed_pin = None
-            if any(saved[k] != before[k] for k in ("mcpEnabled", "mcpPort")):
+            if any(saved[k] != before[k] for k in ("mcpEnabled", "mcpPort", "mcpRequireAuth", "mcpRemote")):
                 try:
                     if saved["mcpEnabled"]:
-                        self._server.start(saved["mcpPort"])
+                        self._server.start(saved["mcpPort"], saved["mcpRequireAuth"], saved["mcpRemote"])
                     else:
                         self._server.close()
                 except OSError:
@@ -104,6 +132,31 @@ class Bridge:
             return saved
         if name == "mcpToken":
             return self._server.token
+        if name == "mcpConfig":
+            s = app.settings.snapshot()
+            local_url = f"http://127.0.0.1:{s['mcpPort']}"
+            executable = str(Path(sys.executable).with_name("AnotAI-cli.exe")) if getattr(sys, "frozen", False) else sys.executable
+            args = ["--mcp"] if getattr(sys, "frozen", False) else [str(UI.parent / "launch.py"), "--mcp"]
+            return {"token": self._server.token, "running": self._server.http is not None, "address": self._server.address,
+                    "clients": self._server.clients, "localURL": local_url,
+                    "stdio": {"mcpServers": {"anotai": {"command": executable, "args": args}}}}
+        if name == "mcpRestart":
+            s = app.settings.snapshot()
+            if s["mcpEnabled"]:
+                self._server.start(s["mcpPort"], s["mcpRequireAuth"], s["mcpRemote"])
+            return None
+        if name == "keys":
+            if p.get("key") not in KEY_NAMES:
+                raise ValueError("Provedor inválido.")
+            return "\n".join(app.settings.provider_keys(p["key"]))
+        if name == "testAI":
+            if p.get("provider") not in ("groq", "gemini", "openai", "anthropic", "ollama"):
+                raise ValueError("Provedor inválido.")
+            ai.complete(app.settings, "Você está verificando a conexão. Responda OK.", [{"role": "user", "text": "Olá"}],
+                        provider=p["provider"])
+            return "O provedor de IA respondeu."
+        if name == "testSTT":
+            return transcription.test_provider(app.settings)
         if name == "model":
             return app.download_model(p["model"])
         if name == "open":
@@ -112,14 +165,28 @@ class Bridge:
         if name == "privacy":
             os.startfile("ms-settings:privacy-microphone")
             return None
+        if name == "soundSettings":
+            os.startfile("ms-settings:sound")
+            return None
+        if name == "markdown":
+            return obsidian_markdown(lib.get(key), p.get("transcript", False))
         if name in ("library", "export"):
             import webview
             if name == "library":
+                mode = p.get("mode", "copy" if p.get("copy") else "open")
+                if mode == "default":
+                    return app.change_library(app.settings.default_library(), copy=True)
                 dest = self._win.create_file_dialog(webview.FOLDER_DIALOG)
-                return app.change_library(dest[0], p.get("copy", False)) if dest else None
+                if not dest:
+                    return None
+                path = dest if isinstance(dest, str) else dest[0]
+                return app.import_library(path) if mode == "import" else app.change_library(path, copy=mode == "copy")
             doc = lib.get(key)
             parts = {"notes": doc["notesMD"], "summary": doc["enhancedMD"], "transcript": transcript_text(doc)}
-            content = parts.get(p["part"]) if p["part"] in parts else "\n\n".join(v for v in parts.values() if v)
+            if p["part"] == "obsidian":
+                content = obsidian_markdown(doc, include_transcript=True)
+            else:
+                content = parts.get(p["part"]) if p["part"] in parts else "\n\n".join(v for v in parts.values() if v)
             dest = self._win.create_file_dialog(webview.SAVE_DIALOG, save_filename="reuniao.md",
                                                 file_types=("Markdown (*.md)",))
             if dest:
@@ -137,6 +204,11 @@ class Bridge:
                 updater.verified_asset(data, tag)
                 return tag
             return ""
+        if name == "releaseNotes":
+            tag = p.get("tag", "")
+            updater.version(tag)
+            os.startfile(REPOSITORY + "/releases/tag/" + tag)
+            return None
         if name == "update":
             root = updater.install_root()
             if not root:
@@ -145,12 +217,14 @@ class Bridge:
                 self._update = updater.stage_update(root, p["tag"], VERSION)
             return True
         if name in ("restart", "quit"):
-            if app.recording or app.jobs or app.model_lock.locked():
+            if (name == "restart" and app.recording) or app.jobs or app.model_lock.locked():
                 raise ValueError("Finalize a gravação e aguarde as operações em andamento antes de sair.")
             if name == "restart" and self._update is None:
                 raise ValueError("Baixe a atualização primeiro.")
             self._restart = name == "restart"
             self._closing = True
+            if app.capture:
+                app.stop()
             self._close_pin()
             threading.Timer(.15, self._win.destroy).start()
             return None
@@ -166,9 +240,18 @@ class Bridge:
             key = self._app.recording
             if self._pin or not key or self._dismissed_pin == key:
                 return
-            self._pin = webview.create_window("AnotAI · Gravação", str(UI / "pin.html"), js_api=self,
-                                              width=360, height=210, min_size=(295, 150), on_top=True,
-                                              background_color="#f2f3f5")
+            width, height = self._pin_size()
+            position = self._app.settings.snapshot()["pinPosition"].split(",")
+            try:
+                x, y = map(int, position)
+                if not any(s.x <= x < s.x + s.width - 40 and s.y <= y < s.y + s.height - 40 for s in webview.screens):
+                    x = y = None
+            except (ValueError, AttributeError):
+                x = y = None
+            self._pin = webview.create_window("anotAI · Gravação", str(UI / "pin.html"), js_api=self,
+                                              width=width, height=height, x=x, y=y, min_size=(202, 40),
+                                              frameless=True, easy_drag=False, focus=True,
+                                              on_top=True, background_color="#f2f3f5")
             pin = self._pin
             def closed():
                 with self._pin_lock:
@@ -176,6 +259,53 @@ class Bridge:
                         self._pin = None
                         self._dismissed_pin = key
             pin.events.closed += closed
+
+            def moved(x, y):
+                with self._pin_lock:
+                    if self._pin_move:
+                        self._pin_move.cancel()
+                    self._pin_move = threading.Timer(.25, lambda: self._app.settings.save({"pinPosition": f"{x},{y}"}))
+                    self._pin_move.daemon = True
+                    self._pin_move.start()
+            pin.events.moved += moved
+
+    def _pin_size(self):
+        scale = self._app.settings.snapshot()["zoom"] / 100
+        return max(224, round(232 * scale)), max(44, round(44 * scale))
+
+    def start_tray(self):
+        import pystray
+        from PIL import Image
+
+        app, win = self._app, self._win
+
+        def invoke(script, show=False):
+            if show:
+                win.show()
+                win.restore()
+            if script:
+                win.run_js(script)
+
+        def show_pin(*_):
+            self._dismissed_pin = None
+            self._show_pin()
+
+        live = lambda _: app.capture is not None
+        idle = lambda _: app.recording is None
+        menu = pystray.Menu(
+            pystray.MenuItem("Abrir anotAI", lambda *_: invoke("", show=True), default=True),
+            pystray.MenuItem("Iniciar gravação", lambda *_: invoke("window.anotAIControl.start()", show=True),
+                             visible=idle),
+            pystray.MenuItem(lambda _: "Retomar gravação" if app.status().get("paused") else "Pausar gravação",
+                             lambda *_: invoke("window.anotAIControl.pause()"), visible=live),
+            pystray.MenuItem("Parar gravação", lambda *_: invoke("window.anotAIControl.stop()"), visible=live),
+            pystray.MenuItem("Mostrar controle flutuante", show_pin, visible=live),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Configurações…", lambda *_: invoke("window.anotAIControl.settings()", show=True)),
+            pystray.MenuItem("Encerrar anotAI", lambda *_: invoke("window.requestQuit()", show=True)),
+        )
+        self._tray = pystray.Icon("anotAI", Image.open(UI / "anotai.png").copy(), "anotAI", menu)
+        self._tray.run_detached()
 
     def _close_pin(self):
         with self._pin_lock:
@@ -190,17 +320,20 @@ def run(app, smoke_path=None, trial=""):
     cfg = app.settings.snapshot()
     if cfg["mcpEnabled"]:
         try:
-            server.start(cfg["mcpPort"])
+            server.start(cfg["mcpPort"], cfg["mcpRequireAuth"], cfg["mcpRemote"])
         except OSError as exc:
             app.notice = f"Servidor MCP indisponível: {exc}"
     bridge = Bridge(app, server)
     bridge._trial = trial
-    win = webview.create_window(f"AnotAI · {VERSION}", str(UI / "index.html"), js_api=bridge,
+    win = webview.create_window(f"anotAI v{VERSION}", str(UI / "index.html"), js_api=bridge,
                                 width=1280, height=820, min_size=(760, 520), background_color="#f2f3f5")
     bridge._win = win
     def closing():
         if bridge._closing:
             return True
+        if bridge._tray and bridge._tray.visible:
+            threading.Thread(target=win.hide, daemon=True).start()
+            return False
         try:
             # Closing runs on the WinForms thread. The bridge call must run
             # after this callback returns so WebView2 can process the script.
@@ -221,6 +354,11 @@ def run(app, smoke_path=None, trial=""):
             pass
         return not app.recording
     win.events.closing += closing
+    if sys.platform == "win32" and not smoke_path:
+        try:
+            bridge.start_tray()
+        except Exception:
+            logging.getLogger(__name__).exception("Falha ao iniciar o ícone da bandeja")
 
     def smoke():
         # Exercise the packaged renderer, bridge and persistence via the controls a user operates.
@@ -234,13 +372,17 @@ def run(app, smoke_path=None, trial=""):
                 time.sleep(.15)
             else:
                 raise RuntimeError("WebView2 não iniciou a interface.")
-            win.evaluate_js("document.getElementById('new-note').click()")
+            win.evaluate_js("document.querySelector('.meeting-item').click()")
             for _ in range(100):
                 if win.evaluate_js("!document.getElementById('meeting').hidden"):
                     break
                 time.sleep(.1)
             else:
-                raise RuntimeError("A janela não abriu a nova reunião.")
+                raise RuntimeError("A janela não abriu a reunião de teste.")
+            win.evaluate_js("document.getElementById('toggle-inspector').click()")
+            if not win.evaluate_js("document.getElementById('inspector').hidden"):
+                raise RuntimeError("O painel lateral não recolheu.")
+            win.evaluate_js("document.getElementById('toggle-inspector').click()")
             win.evaluate_js("var n=document.getElementById('notes'); n.value='Teste Windows'; n.dispatchEvent(new Event('input'))")
             for _ in range(80):
                 rows = app.library.list()
@@ -276,6 +418,8 @@ def run(app, smoke_path=None, trial=""):
                 if handler:
                     logger.removeHandler(handler)
     finally:
+        if bridge._tray:
+            bridge._tray.stop()
         server.close()
         app.shutdown()
     return bridge._update if bridge._restart else None

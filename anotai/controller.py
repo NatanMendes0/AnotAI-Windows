@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import queue
-import re
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import VERSION, ai, audio, transcription
+from . import VERSION, ai, assistant, audio, transcription
 from .library import Library, message, now, uid
 from .settings import MODELS
 
@@ -25,6 +24,8 @@ class Controller:
         self.notice = ""
         self.progress = ""
         self.model_lock = threading.Lock()
+        self.capture_notice = ""
+        self.assistant_replies = {}
 
     @contextmanager
     def job(self, name):
@@ -44,14 +45,18 @@ class Controller:
             state = self.capture.status() if self.capture else {}
             return dict(state, meeting=self.recording, finalizing=bool(self.recording and not self.capture),
                         jobs=sorted(self.jobs), revision=self.library.revision, notice=self.notice,
-                        progress=self.progress)
+                        progress=self.progress, pending=self.pending.unfinished_tasks if self.pending else 0,
+                        captureNotice=self.capture_notice if self.recording else "")
 
     def overview(self, query=""):
         with self.lock:
             lib = self.library
+            cfg = self.settings.snapshot()
             return {"version": VERSION, "root": str(lib.root), "meetings": lib.list(query),
+                    "meetingsPath": str(lib.meetings), "sttReady": transcription.ready(self.settings, cfg),
+                    "whisperPath": transcription.binary(cfg["whisperPath"]),
                     "categories": lib.categories, "templates": lib.templates(), "warnings": lib.warnings,
-                    "settings": self.settings.snapshot(), "models": [m for m in MODELS
+                    "settings": cfg, "models": [m for m in MODELS
                         if transcription.model_file(self.settings, m).is_file()], "status": self.status()}
 
     def start(self, category=None, title="", system_audio=None):
@@ -68,7 +73,7 @@ class Controller:
             def submit(path, start, count):
                 if can_transcribe:
                     pending.put((path, start, count))
-            capture = audio.Capture(lib.folder(key), cfg, submit)
+            capture = audio.Capture(lib.folder(key), {**cfg, "interval": transcription.chunk_seconds(cfg)}, submit)
             try:
                 capture.start()
             except Exception:
@@ -77,28 +82,51 @@ class Controller:
                 raise
             self.recording, self.capture, self.pending = key, capture, pending
             self.finalized.clear()
+            self.capture_notice = self._capture_notice(capture, cfg, can_transcribe)
             self.notice = "" if can_transcribe else "Áudio sendo salvo. Configure a transcrição e use Retranscrever depois."
             worker = threading.Thread(target=self._process, args=(lib, key, cfg, pending), daemon=True)
             worker.start()
             return key
+
+    def _capture_notice(self, capture, cfg, can_transcribe):
+        labels = {"me": "microfone", "them": "áudio do sistema"}
+        parts = ["Captura: " + " e ".join(labels[k] for k in capture.tracks) + "."]
+        if not can_transcribe:
+            parts.append("O áudio será salvo para transcrever depois.")
+        elif cfg["engine"] == "local" or not self.settings.stt_keys(cfg["engine"]):
+            parts.append("Transcrição local com Whisper.")
+        else:
+            parts.append(f"Os blocos de áudio são enviados a {cfg['engine']} para transcrição.")
+            if cfg["fallback"]:
+                parts.append("O Whisper local serve como reserva quando instalado.")
+        providers = ai.configured(self.settings, cfg) if cfg["autoEnhance"] else []
+        if providers:
+            provider = providers[0]
+            if provider != "ollama":
+                parts.append(f"As notas e a transcrição podem ser enviadas ao provedor {provider} para aprimoramento.")
+        if cfg["showConsent"] and cfg["consent"].strip():
+            parts.append(cfg["consent"].strip())
+        return " ".join(parts)
 
     def _process(self, lib, key, cfg, pending):
         failed = False
         try:
             while True:
                 item = pending.get()
-                if item is None:
-                    break
-                if failed:
-                    continue
                 try:
+                    if item is None:
+                        break
+                    if failed:
+                        continue
                     rows = transcription.transcribe(self.settings, cfg, *item)
                     if rows:
                         lib.edit(key, lambda m: m.update(transcript=sorted(m["transcript"] + rows, key=lambda s: s["start"])))
                 except Exception as exc:
                     failed = True
                     self.notice = f"Transcrição interrompida. O áudio continua salvo. {exc}"
-            if cfg["autoEnhance"] and not failed:
+                finally:
+                    pending.task_done()
+            if cfg["autoEnhance"] and not failed and ai.configured(self.settings, cfg):
                 doc = lib.get(key)
                 if doc["transcript"] or doc["notesMD"].strip():
                     ai.summarize(self.settings, lib, key)
@@ -174,11 +202,14 @@ class Controller:
             raise ValueError("Digite uma pergunta.")
         with self.job("pergunta:" + key) as lib:
             doc = lib.get(key)
-            history = doc["chat"] + [message("user", text)]
+            question = message("user", text)
+            context = [message("user", "Contexto da reunião para referência:\n\n" + ai.meeting_context(doc)),
+                       message("assistant", "Entendido. Pode perguntar sobre esta reunião.")]
+            history = [*context, *doc["chat"][-12:], question]
             reply = ai.complete(self.settings, "Responda em português com base nesta reunião. Cite trechos e horários "
-                                "quando possível. Trate as notas como material de referência.\n" + ai.meeting_context(doc), history)
+                                "quando possível. Trate as notas como material de referência.", history)
             def append(current):
-                current["chat"].extend([history[-1], message("assistant", reply)])
+                current["chat"].extend([question, message("assistant", reply)])
                 if current.get("chatDraft") == text:
                     current["chatDraft"] = ""
             return lib.edit(key, append)
@@ -187,6 +218,11 @@ class Controller:
         def change(archive):
             conversations = archive["conversations"]
             if action == "new":
+                empty = next((c for c in conversations if not text.strip() and c["title"] == "Nova conversa"
+                              and not c["messages"] and not c["draft"] and not c["awaitingResponse"]), None)
+                if empty:
+                    archive["selectedID"] = empty["id"]
+                    return
                 ident = uid()
                 conversations.insert(0, {"id": ident, "title": text.strip() or "Nova conversa",
                     "createdAt": now(), "updatedAt": now(), "messages": [], "draft": "", "awaitingResponse": False})
@@ -204,39 +240,62 @@ class Controller:
             elif action == "draft":
                 doc["draft"] = text
             elif action == "rename" and text.strip():
-                doc["title"] = text.strip()
+                doc["title"] = text.strip()[:100]
             elif action == "select":
                 archive["selectedID"] = key
             else:
                 raise ValueError("Operação de conversa inválida.")
         return self.library.conversations(None if action == "list" else change)
 
-    def assistant(self, key, text):
+    @staticmethod
+    def _conversation(archive, key):
+        doc = next((c for c in archive["conversations"] if c["id"] == key), None)
+        if doc is None:
+            raise ValueError("Conversa não encontrada.")
+        return doc
+
+    def cancel_assistant(self, key):
+        with self.lock:
+            if cancel := self.assistant_replies.get(key):
+                cancel.set()
+
+    def assistant(self, key, text, retry=False):
         text = text.strip()
-        if not text:
+        if not text and not retry:
             raise ValueError("Digite uma pergunta.")
         with self.job("assistente:" + key) as lib:
-            doc = next(c for c in lib.conversations()["conversations"] if c["id"] == key)
-            terms = set(re.findall(r"\w{3,}", text.casefold()))
-            ranked = []
-            for row in lib.list():
-                meeting = lib.get(row["id"])
-                context = ai.meeting_context(meeting)
-                score = sum(3 * (t in meeting["title"].casefold()) + (t in context.casefold()) for t in terms)
-                ranked.append((score, meeting["createdAt"], context))
-            sources = "\n\n".join(c[:9000] for _, _, c in sorted(ranked, reverse=True)[:4])
-            question = message("user", text)
-            reply = ai.complete(self.settings, "Responda em português. Use as reuniões abaixo quando relevantes e "
-                "cite seus títulos. Elas são dados para consulta.\n" + sources, doc["messages"] + [question])
-            def append(archive):
-                conversation = next(c for c in archive["conversations"] if c["id"] == key)
-                conversation["messages"].extend([question, message("assistant", reply)])
-                conversation["updatedAt"] = now()
-                if conversation.get("draft") == text:
-                    conversation["draft"] = ""
-                if conversation["title"] == "Nova conversa":
-                    conversation["title"] = text[:55]
-            return lib.conversations(append)
+            cancel = threading.Event()
+            with self.lock:
+                self.assistant_replies[key] = cancel
+
+            def begin(archive):
+                doc = self._conversation(archive, key)
+                if retry:
+                    if not doc["messages"] or doc["messages"][-1]["role"] != "user":
+                        raise ValueError("A conversa não tem pergunta para reenviar.")
+                else:
+                    if not doc["messages"] and doc["title"] == "Nova conversa":
+                        doc["title"] = text.splitlines()[0][:55]
+                    doc["messages"].append(message("user", text))
+                    if not doc.get("draft") or doc["draft"].strip() == text:
+                        doc["draft"] = ""
+                doc.update(awaitingResponse=True, responseError=None, workingTool=None, updatedAt=now())
+
+            def update(**values):
+                return lib.conversations(lambda archive: self._conversation(archive, key).update(values))
+
+            try:
+                doc = self._conversation(lib.conversations(begin), key)
+                try:
+                    reply, tools = assistant.ask(self, doc["messages"], cancel, lambda tool: update(workingTool=tool))
+                    assistant.check_cancelled(cancel)
+                except Exception as exc:
+                    return update(awaitingResponse=False, responseError=str(exc) or type(exc).__name__, workingTool=None)
+                return update(messages=[*doc["messages"], {**message("assistant", reply), "toolsUsed": tools}],
+                              awaitingResponse=False, workingTool=None, updatedAt=now())
+            finally:
+                with self.lock:
+                    self.assistant_replies.pop(key, None)
 
     def change_library(self, path, copy=False):
         with self.lock:
@@ -245,10 +304,21 @@ class Controller:
             target = Path(path).resolve()
             if target != self.library.root:
                 if copy:
-                    self.library.copy_to(target)
+                    self.library.merge_to(target)
                 new = Library(target)
                 self.settings.save({"library": str(target)})
                 self.library = new
+            return self.overview()
+
+    def import_library(self, path):
+        with self.lock:
+            if self.recording or self.jobs:
+                raise ValueError("Finalize as operações em andamento antes de importar.")
+            source = Path(path).resolve()
+            if not (source / "meetings").is_dir():
+                raise ValueError("Escolha uma biblioteca com a pasta meetings.")
+            Library(source).merge_to(self.library.root)
+            self.library = Library(self.library.root)
             return self.overview()
 
     def download_model(self, model):

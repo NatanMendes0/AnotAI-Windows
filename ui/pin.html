@@ -1,7 +1,29 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Gravação · AnotAI</title><link rel="stylesheet" href="style.css"><script defer src="pin.js"></script>
-<style>body{height:100dvh;display:flex;flex-direction:column;padding:.55rem;gap:.45rem}header{display:flex;gap:.3rem;align-items:center}time{margin-right:auto;font-weight:600}textarea{width:100%;flex:1;min-height:2rem;resize:none}small{color:var(--sub)}</style></head>
-<body><header><time id="time">0:00</time><button id="pause">Pausar</button><button id="stop" class="danger">Parar</button>
-<button id="open" title="Abrir janela principal" aria-label="Abrir janela principal">↗</button></header>
-<textarea id="quick" aria-label="Notas rápidas" placeholder="Notas rápidas…" disabled></textarea><small id="state" role="status"></small></body></html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Gravação · anotAI</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="pin.css">
+  <script defer src="presentation.js"></script><script defer src="pin.js"></script>
+</head>
+<body class="pin-window">
+  <header class="pin-bar">
+    <span class="drag-handle pywebview-drag-region" data-icon="grip" title="Arrastar o controle"></span>
+    <span class="record-dot" aria-hidden="true"></span><time id="time">0:00</time>
+    <div class="pin-sources">
+      <span class="source-meter" data-icon="mic"><span id="pin-mic" class="meter-bars" aria-label="Nível do microfone"></span></span>
+      <span class="source-meter" data-icon="sound"><span id="pin-system" class="meter-bars" aria-label="Nível do áudio do computador"></span></span>
+    </div>
+    <button id="pause" class="icon compact" data-icon="pause" aria-label="Pausar" title="Pausar"></button>
+    <button id="stop" class="icon compact danger" data-icon="stop" aria-label="Parar" title="Parar e salvar"></button>
+    <button id="quick-toggle" class="icon compact" data-icon="note" aria-label="Abrir notas rápidas" title="Notas rápidas"></button>
+  </header>
+  <section id="quick-panel" hidden>
+    <header class="row"><strong>Notas rápidas</strong><button id="open" class="icon compact subtle" data-icon="link" aria-label="Abrir no anotAI" title="Abrir no anotAI"></button></header>
+    <textarea id="quick" aria-label="Notas rápidas" placeholder="Anotações rápidas…" disabled></textarea>
+    <p id="pin-state" class="small muted" role="status"></p>
+  </section>
+</body>
+</html>

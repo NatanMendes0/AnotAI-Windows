@@ -22,7 +22,10 @@ from .library import uid
 from .settings import MODELS
 
 
-def binary():
+def binary(override=""):
+    if override.strip():
+        chosen = Path(override.strip().strip('"')).expanduser()
+        return str(chosen.resolve()) if chosen.is_file() and (os.name != "nt" or chosen.suffix.lower() == ".exe") else None
     bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])) / "whisper" / "whisper-cli.exe"
     return str(bundled) if bundled.is_file() else shutil.which("whisper-cli")
 
@@ -65,13 +68,17 @@ def download(settings, model, progress):
 
 
 def local_ready(settings, cfg):
-    return bool(binary() and model_file(settings, cfg["model"]).is_file())
+    return bool(binary(cfg.get("whisperPath", "")) and model_file(settings, cfg["model"]).is_file())
 
 
 def ready(settings, cfg):
     if cfg["engine"] == "local":
         return local_ready(settings, cfg)
     return bool(settings.stt_keys(cfg["engine"])) or (cfg["fallback"] and local_ready(settings, cfg))
+
+
+def chunk_seconds(cfg):
+    return cfg["interval"] if cfg["engine"] == "local" else cfg["cloudInterval"]
 
 
 def wav_data(pcm):
@@ -83,13 +90,14 @@ def wav_data(pcm):
 
 
 def _local(settings, cfg, wav):
-    exe, model = binary(), model_file(settings, cfg["model"])
+    exe, model = binary(cfg.get("whisperPath", "")), model_file(settings, cfg["model"])
     if not exe or not model.is_file():
         raise ValueError("Baixe o modelo Whisper em Configurações → Transcrição.")
     with tempfile.TemporaryDirectory(prefix="anotai-whisper-") as tmp:
         source, out = Path(tmp) / "audio.wav", Path(tmp) / "resultado"
         source.write_bytes(wav)
-        args = ["-m", str(model.resolve()), "-f", source.name, "-l", cfg["language"], "-oj", "-of", out.name]
+        language = "en" if cfg["model"].endswith(".en") else cfg["language"]
+        args = ["-m", str(model.resolve()), "-f", source.name, "-l", language, "-oj", "-of", out.name]
         if sys.platform == "win32":
             # whisper.cpp expects UTF-8 model paths but Windows narrow argv uses the system code page.
             # Its line-based response file also keeps paths with spaces together.
@@ -131,6 +139,16 @@ def _cloud(settings, cfg, wav, duration):
             return [(s["start"], s["end"], s["text"]) for s in result["segments"]]
         return [(0, duration, result["text"])]
     return ai.with_keys("STT " + engine, settings.stt_keys(engine), request)
+
+
+def test_provider(settings):
+    cfg = settings.snapshot()
+    if cfg["engine"] == "local":
+        if not local_ready(settings, cfg):
+            raise ValueError("Configure o executável e o modelo do Whisper Local.")
+        return "Whisper Local configurado."
+    _cloud(settings, cfg, wav_data(bytes(RATE * 4)), 2)
+    return "Serviço de transcrição respondeu."
 
 
 def transcribe(settings, cfg, path, start, count):
@@ -175,7 +193,7 @@ def retranscribe(settings, lib, key, cfg):
     for path in files:
         with wave.open(str(path), "rb") as wav:
             frames = wav.getnframes()
-        chunk = cfg["interval"] * RATE
+        chunk = chunk_seconds(cfg) * RATE
         for start in range(0, frames, chunk):
             segments.extend(transcribe(settings, cfg, path, start, min(chunk, frames - start)))
     # The previous transcript survives a failed request or an interrupted retranscription.

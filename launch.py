@@ -28,13 +28,17 @@ def selftest(out):
             lib.edit(key, lambda m: m.update(notesMD="Anotação"))
             assert Library(lib.root).get(key)["notesMD"] == "Anotação"
             assert len(lib.builtins) == 6
-        assert all((UI / name).is_file() for name in ("index.html", "app.js", "style.css", "anotai.png", "pin.html"))
+        assert all((UI / name).is_file() for name in ("index.html", "app.js", "settings.js", "presentation.js",
+                   "style.css", "icons.svg", "deps/marked.umd.js", "anotai.png", "pin.html"))
         if sys.platform == "win32":
             import pyaudiowpatch
+            import pystray
             import webview.platforms.edgechromium
+            from PIL import Image
             from anotai.settings import crypt
             assert crypt(crypt(b"anotai"), decrypt=True) == b"anotai"
             result["portAudio"] = pyaudiowpatch.get_portaudio_version_text()
+            assert pystray.Icon and Image.open(UI / "anotai.png").width > 0
             exe = transcription.binary()
             if getattr(sys, "frozen", False):
                 assert exe
@@ -62,6 +66,9 @@ def main():
     args.add_argument("--ui-smoke", metavar="JSON")
     args.add_argument("--transcribe", metavar="WAV")
     args.add_argument("--mcp", action="store_true")
+    args.add_argument("--mcp-test", action="store_true")
+    args.add_argument("--enhance-test", action="store_true")
+    args.add_argument("--mictest", nargs="?", const="", metavar="JSON")
     args.add_argument("--mcp-serve", action="store_true")
     args.add_argument("--port", type=int)
     args.add_argument(updater.TRIAL_ARG, dest="trial")
@@ -75,11 +82,47 @@ def main():
         try:
             # WebView2 child processes can keep profile files open briefly after the window closes.
             with tempfile.TemporaryDirectory(prefix="anotai-ui-", ignore_cleanup_errors=True) as tmp:
-                run(Controller(Settings(Path(tmp) / "Perfil"), Library(Path(tmp) / "Biblioteca")), smoke_path=out)
+                settings = Settings(Path(tmp) / "Perfil")
+                settings.save({"setupComplete": True, "mcpEnabled": False})
+                library = Library(Path(tmp) / "Biblioteca")
+                library.create("Reunião de teste")
+                run(Controller(settings, library), smoke_path=out)
         except Exception:
             save_json(out, {"ok": False, "version": VERSION, "error": traceback.format_exc()})
         return 0 if (read_json(out) or {}).get("ok") else 1
     settings = Settings()
+    if opts.mcp_test:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            protocol = Protocol(Controller(Settings(fixture / "Config"), Library(fixture / "Biblioteca")))
+            tools = protocol.reply({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+            print(f"MCP disponível: {len(tools)} ferramentas.")
+            return 0 if tools else 1
+    if opts.enhance_test:
+        from anotai.ai import complete
+        print(complete(settings, "Responda apenas OK.", [{"role": "user", "text": "Teste de conexão"}]))
+        return 0
+    if opts.mictest is not None:
+        from anotai.audio import Capture
+        import time
+        config = settings.snapshot()
+        result = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for enabled in (False, True):
+                folder = Path(tmp) / str(enabled)
+                folder.mkdir()
+                capture = Capture(folder, {**config, "echoCancellation": enabled}, lambda *_: None)
+                capture.start()
+                try:
+                    time.sleep(3)
+                    result.append({"echoCancellation": enabled, **capture.status()})
+                finally:
+                    capture.stop()
+        if opts.mictest:
+            save_json(Path(opts.mictest), result)
+        else:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if all("me" in row["sources"] for row in result) else 1
     if opts.transcribe:
         import wave
         from anotai import transcription
@@ -88,7 +131,7 @@ def main():
         with wave.open(str(path), "rb") as audio:
             frames = audio.getnframes()
         cfg = settings.snapshot()
-        chunk = cfg["interval"] * RATE
+        chunk = transcription.chunk_seconds(cfg) * RATE
         for start in range(0, frames, chunk):
             for seg in transcription.transcribe(settings, cfg, path, start, min(chunk, frames - start)):
                 print(seg["text"], flush=True)
@@ -129,7 +172,8 @@ def main():
         if opts.mcp_serve:
             server = LocalServer(app)
             try:
-                server.start(opts.port or settings.snapshot()["mcpPort"])
+                cfg = settings.snapshot()
+                server.start(opts.port or cfg["mcpPort"], cfg["mcpRequireAuth"], cfg["mcpRemote"])
                 print("Servidor MCP local ativo. O token e a porta estão em", server.path, file=sys.stderr)
                 threading.Event().wait()
             except KeyboardInterrupt:

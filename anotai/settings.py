@@ -12,8 +12,11 @@ from .library import read_json, save_json
 
 MODELS = {
     "tiny": "bd577a113a864445d4c299885e0cb97d4ba92b5f",
+    "tiny.en": "c78c86eb1a8faa21b369bcd33207cc90d64ae9df",
     "base": "465707469ff3a37a2b9b8d8f89f2f99de7299dac",
+    "base.en": "137c40403d78fd54d454da0f9bd998f78703390c",
     "small": "55356645c2b361a969dfd0ef2c5a50d530afd8d5",
+    "small.en": "db8a495a91d927739e50b3fc1cc4c6b8f6c2d022",
     "large-v3-turbo": "4af2b29d7ec73d781377bfd1758ca957a807e941",
 }
 PROVIDERS = ("groq", "gemini", "anthropic", "openai", "ollama")
@@ -21,14 +24,17 @@ STT = ("local", "groq", "openai", "openrouter")
 KEY_NAMES = (*PROVIDERS[:-1], "stt_groq", "stt_openai", "stt_openrouter")
 DEFAULTS = {
     "theme": "light", "zoom": 100, "systemAudio": True, "floating": True,
-    "autoEnhance": False, "micDevice": None, "systemDevice": None,
+    "autoEnhance": True, "micDevice": None, "systemDevice": None, "echoCancellation": True,
     "engine": "local", "model": "base", "language": "pt", "interval": 20, "fallback": True,
-    "provider": "auto", "groqModel": "llama-3.3-70b-versatile", "geminiModel": "gemini-2.5-flash",
-    "anthropicModel": "claude-haiku-4-5", "openaiModel": "gpt-4o-mini", "ollamaModel": "",
+    "cloudInterval": 12, "whisperPath": "",
+    "provider": "auto", "groqModel": "qwen/qwen3.8-27b", "geminiModel": "gemini-2.5-flash",
+    "anthropicModel": "claude-haiku-4-5-20251001", "openaiModel": "gpt-4o-mini", "ollamaModel": "",
     "openaiURL": "https://api.openai.com/v1", "ollamaURL": "http://localhost:11434",
     "stt_groqModel": "whisper-large-v3-turbo", "stt_openaiModel": "whisper-1",
     "stt_openrouterModel": "openai/whisper-large-v3-turbo", "library": "",
-    "consent": "Esta reunião está sendo gravada pelo AnotAI.", "mcpEnabled": False, "mcpPort": 4041,
+    "showConsent": True, "consent": "Esta reunião está sendo gravada pelo AnotAI.",
+    "mcpEnabled": True, "mcpPort": 4041, "mcpRequireAuth": False, "mcpRemote": False,
+    "setupComplete": False, "collapsedCategories": "", "pinPosition": "",
 }
 
 
@@ -73,6 +79,10 @@ class Settings:
     def library_root(self):
         if self.raw.get("library"):
             return Path(self.raw["library"])
+        return self.default_library()
+
+    @staticmethod
+    def default_library():
         if os.name == "nt":
             # CSIDL_PERSONAL follows Windows folder redirection, including OneDrive for Business.
             path = ctypes.create_unicode_buffer(260)
@@ -83,6 +93,9 @@ class Settings:
     def snapshot(self):
         with self.lock:
             data = {key: self.raw.get(key, val) for key, val in DEFAULTS.items()}
+            # Retain any upload interval explicitly selected before the two controls were split.
+            if "cloudInterval" not in self.raw and "interval" in self.raw and data["engine"] != "local":
+                data["cloudInterval"] = self.raw["interval"]
             data["keyCounts"] = {k: len(self.keys.get(k, [])) for k in KEY_NAMES}
             return data
 
@@ -98,7 +111,8 @@ class Settings:
                     raise ValueError("Dispositivo de áudio inválido.")
             elif type(value) is not type(default):
                 raise ValueError(f"Tipo inválido: {key}")
-        for key, lo, hi in (("zoom", 85, 200), ("interval", 10, 480), ("mcpPort", 1024, 65535)):
+        for key, lo, hi in (("zoom", 85, 200), ("interval", 10, 480), ("cloudInterval", 10, 480),
+                            ("mcpPort", 1024, 65535)):
             if key in patch and not lo <= patch[key] <= hi:
                 raise ValueError(f"{key} precisa estar entre {lo} e {hi}.")
         with self.lock:
@@ -124,4 +138,8 @@ class Settings:
             # Custom OpenAI-compatible endpoint keys must never be sent to api.openai.com.
             if engine == "groq" or self.snapshot()["openaiURL"].rstrip("/") == DEFAULTS["openaiURL"]:
                 keys = self.provider_keys(engine)
+        if not keys and engine == "openrouter":
+            from urllib.parse import urlsplit
+            if urlsplit(self.snapshot()["openaiURL"]).hostname in ("openrouter.ai", "api.openrouter.ai"):
+                keys = self.provider_keys("openai")
         return keys

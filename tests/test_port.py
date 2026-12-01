@@ -1,4 +1,5 @@
 import json
+from http.client import HTTPConnection
 from array import array
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -11,10 +12,10 @@ from unittest.mock import MagicMock, patch
 import wave
 import zipfile
 
-from anotai import ai, audio, transcription, updater
+from anotai import ai, assistant, audio, transcription, updater
 from anotai.controller import Controller
-from anotai.library import Library, now, read_json, save_json, uid
-from anotai.mcp import Protocol, TOOLS
+from anotai.library import Library, now, obsidian_markdown, read_json, save_json, uid
+from anotai.mcp import LocalServer, Protocol, TOOLS
 from anotai.settings import Settings
 
 
@@ -50,7 +51,9 @@ class PortTests(unittest.TestCase):
             edits = [pool.submit(self.app.edit, key, k, v) for k, v in (("title", "Manual"), ("notesMD", "Ação"))]
             for f in edits:
                 f.result()
-        self.app.summarize(key)
+        self.settings.keys["groq"] = ["local-test"]
+        with patch.object(ai, "complete", return_value="## Resumo\nAção"):
+            self.app.summarize(key)
         self.assertEqual(self.lib.get(key)["title"], "Manual")
         self.assertIn("Ação", self.lib.get(key)["enhancedMD"])
 
@@ -64,8 +67,8 @@ class PortTests(unittest.TestCase):
         self.app.change_library(self.tmp / "Cópia", copy=True)
         self.assertEqual(self.app.library.get(key)["id"], key)
         self.assertTrue(self.lib.folder(key).exists())
-        with self.assertRaises(ValueError):
-            self.app.change_library(self.lib.root, copy=True)
+        self.app.change_library(self.lib.root, copy=True)
+        self.assertEqual([m["id"] for m in self.app.library.list()], [key])
 
     def test_deletion_preserves_audio_in_trash(self):
         key = self.lib.create()["id"]
@@ -174,12 +177,75 @@ class PortTests(unittest.TestCase):
         a = self.app.conversation("new")["selectedID"]
         def switch(*args):
             self.app.conversation("new", text="Outro assunto")
-            return "Próximo passo"
-        with patch.object(ai, "complete", side_effect=switch):
+            return "Próximo passo", ["list_meetings"]
+        with patch.object(assistant, "ask", side_effect=switch):
             archive = self.app.assistant(a, "Qual a ação?")
         self.assertNotEqual(archive["selectedID"], a)
         self.assertEqual(archive["conversations"][0]["messages"], [])
         self.assertEqual(archive["conversations"][1]["messages"][-1]["text"], "Próximo passo")
+        self.assertEqual(archive["conversations"][1]["messages"][-1]["toolsUsed"], ["list_meetings"])
+
+    def test_assistant_tool_round_trip_and_retry(self):
+        self.settings.keys["groq"] = ["local-test"]
+        for n in range(6):
+            self.lib.create(f"Reunião {n}")
+        conversation = self.app.conversation("new")["selectedID"]
+        tool_turn = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "r1", "type": "function", "function": {"name": "list_meetings", "arguments": '{"limit":6}'}}
+        ]}}]}
+        def respond(_url, **request):
+            latest = request["json"]["messages"][-1]
+            if latest["role"] == "user":
+                return tool_turn
+            self.assertEqual(latest["tool_call_id"], "r1")
+            self.assertEqual(len(json.loads(latest["content"])), 6)
+            return {"choices": [{"message": {"role": "assistant", "content": "Houve seis reuniões."}}]}
+        with patch.object(ai, "post", side_effect=RuntimeError("serviço indisponível")):
+            first = self.app.assistant(conversation, "Quais foram as seis últimas reuniões?")["conversations"][0]
+        self.assertEqual(len(first["messages"]), 1)
+        self.assertIn("serviço indisponível", first["responseError"])
+        with patch.object(ai, "post", side_effect=respond):
+            saved = self.app.assistant(conversation, "", retry=True)["conversations"][0]
+        self.assertEqual([m["role"] for m in saved["messages"]], ["user", "assistant"])
+        self.assertEqual(saved["messages"][1]["toolsUsed"], ["list_meetings"])
+        self.assertFalse(saved["responseError"])
+
+    def test_merge_preserves_existing_meetings_and_keeps_conflicts(self):
+        original_id = self.lib.create("Conflito")["id"]
+        source = self.tmp / "Cópia de origem"
+        self.lib.copy_to(source)
+        incoming = Library(source)
+        incoming.edit(original_id, lambda m: m.update(notesMD="Nota do Mac"))
+        other_id = incoming.create("Outra")["id"]
+        self.app.import_library(incoming.root)
+        self.assertEqual(self.app.library.get(original_id)["notesMD"], "")
+        self.assertEqual(self.app.library.get(other_id)["title"], "Outra")
+        self.assertEqual(next(self.lib.root.glob("Backups de migração/*/meetings/*/notes.md")).read_text(encoding="utf-8"), "Nota do Mac")
+
+    def test_obsidian_export_groups_transcript_and_preserves_optional_content(self):
+        entry = self.lib.create("Projeto")
+        entry.update(notesMD="Revisão", enhancedMD="## Resumo", durationSeconds=65,
+                     transcript=[{"speaker":"me","start":0,"end":1,"text":"Frase"},
+                                 {"speaker":"me","start":2,"end":3,"text":"continua"},
+                                 {"speaker":"them","start":4,"end":5,"text":"Outra voz"}])
+        short = obsidian_markdown(entry)
+        complete = obsidian_markdown(entry, include_transcript=True)
+        self.assertTrue(short.startswith("---\ntipo: reuniao"))
+        self.assertIn('duracao: "1 min"', short)
+        self.assertNotIn("Transcrição Completa", short)
+        self.assertIn("[0:00] **Eu:** Frase continua", complete)
+        self.assertIn("[0:04] **Outros:** Outra voz", complete)
+
+    def test_echo_reduction_only_filters_correlated_output(self):
+        import random
+        noise = random.Random(1)
+        samples = [noise.randint(-5000, 5000) for _ in range(3200)]
+        echo = audio.EchoReduction()
+        echo.feed(0, array("h", samples).tobytes())
+        far = array("h", [int(n * .6) for n in samples[400:1200]]).tobytes()
+        near = array("h", [noise.randint(-4500,4500) for _ in range(800)]).tobytes()
+        self.assertLess(audio.audioop.rms(echo.filter(800, far), 2), audio.audioop.rms(far, 2) / 4)
+        self.assertEqual(echo.filter(800, near), near)
 
     def test_mcp_normal_entry_points(self):
         protocol = Protocol(self.app)
@@ -193,6 +259,37 @@ class PortTests(unittest.TestCase):
         content = rpc("resources/read", uri="anotai://meetings/" + key)["contents"]
         self.assertEqual(json.loads(content[0]["text"])["title"], "Projeto")
         self.assertTrue(rpc("tools/call", name="get_meeting", arguments={"id":"inexistente"})["isError"])
+
+    def test_mcp_http_stream_and_rest_use_the_same_library(self):
+        server = LocalServer(self.app)
+        try:
+            server.start(0, require_auth=True)
+        except PermissionError:
+            self.skipTest("O ambiente bloqueia sockets locais.")
+        self.addCleanup(server.close)
+        doc = self.lib.create("Reunião de teste")
+        rest = HTTPConnection("127.0.0.1", server.port, timeout=3)
+        sse = HTTPConnection("127.0.0.1", server.port, timeout=3)
+        self.addCleanup(rest.close)
+        self.addCleanup(sse.close)
+        rest.request("GET", "/status")
+        reply = rest.getresponse()
+        self.assertEqual(reply.status, 403)
+        reply.read()
+        headers = {"Authorization": "Bearer " + server.token, "Content-Type": "application/json"}
+        rest.request("GET", "/api/meetings/" + doc["id"], headers=headers)
+        self.assertEqual(json.loads(rest.getresponse().read())["id"], doc["id"])
+        sse.request("GET", "/sse", headers=headers)
+        stream = sse.getresponse()
+        self.assertEqual(stream.headers["Content-Type"], "text/event-stream")
+        self.assertEqual(stream.readline(), b"event: endpoint\n")
+        endpoint = stream.readline().decode().removeprefix("data: ").strip()
+        self.assertEqual(stream.readline(), b"\n")
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        rest.request("POST", endpoint, json.dumps(payload), headers)
+        self.assertEqual(rest.getresponse().status, 202)
+        self.assertEqual(stream.readline(), b"event: message\n")
+        self.assertEqual(len(json.loads(stream.readline()[6:])["result"]["tools"]), len(TOOLS))
 
     def test_key_storage_and_redaction(self):
         fake = lambda value, decrypt=False: bytes(byte ^ 73 for byte in value)

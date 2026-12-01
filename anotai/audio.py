@@ -6,10 +6,60 @@ import queue
 import threading
 import time
 import wave
+from collections import deque
 from contextlib import ExitStack
 
 RATE = 16000
 TRACKS = {"me": "mic.wav", "them": "system.wav"}
+METER_BARS = 28
+METER_PERIOD = .1
+
+
+class EchoReduction:
+    """Cancel the portion of the microphone correlated with recent system audio."""
+    def __init__(self):
+        self.reference = b""
+        self.start = 0
+
+    def feed(self, position, pcm):
+        if not self.reference:
+            self.start = position
+        end = self.start + len(self.reference) // 2
+        prefix = self.reference[:max(0, position - self.start) * 2]
+        if position - end > RATE:
+            self.start, prefix, end = position, b"", position
+        combined = prefix + bytes(max(0, position - end) * 2) + pcm
+        excess = max(0, len(combined) // 2 - RATE)
+        self.reference = combined[excess * 2:]
+        self.start += excess
+
+    def filter(self, position, pcm):
+        frames = len(pcm) // 2
+        if frames < 64 or not self.reference or audioop.rms(pcm, 2) < 90:
+            return pcm
+        start = max(self.start, position - int(RATE * .23))
+        stop = min(self.start + len(self.reference) // 2, position + frames + int(RATE * .035))
+        if stop - start < frames:
+            return pcm
+        samples = self.reference[(start - self.start) * 2:(stop - self.start) * 2]
+        reduced_ref = audioop.ratecv(samples, 2, 1, RATE, RATE // 4, None)[0]
+        reduced_mic = audioop.ratecv(pcm, 2, 1, RATE, RATE // 4, None)[0]
+        if audioop.rms(reduced_ref, 2) < 75:
+            return pcm
+        match, _ = audioop.findfit(reduced_ref, reduced_mic)
+        best, strength = pcm, .84
+        for offset in range(max(0, match * 4 - 3), min(len(samples) // 2 - frames, match * 4 + 3) + 1):
+            block = samples[offset * 2:(offset + frames) * 2]
+            if audioop.rms(block, 2) < 75:
+                continue
+            coefficient = audioop.findfactor(pcm, block)
+            if abs(coefficient) > 4:
+                continue
+            residual = audioop.add(pcm, audioop.mul(block, 2, -coefficient * .9), 2)
+            ratio = audioop.rms(residual, 2) / max(1, audioop.rms(pcm, 2))
+            if ratio < strength:
+                best, strength = residual, ratio
+        return best
 
 
 def devices():
@@ -44,15 +94,17 @@ class Track:
             self.frames += count
             self.emit()
 
-    def write(self, data, end_time):
+    def write(self, data, end_time, process=None):
         mono = audioop.tomono(data, 2, .5, .5) if self.channels == 2 else data
         pcm, self.state = audioop.ratecv(mono, 2, 1, self.rate, RATE, self.state)
-        self.level = min(1.0, audioop.rms(pcm, 2) / 6000)
-        self.last_signal = time.monotonic()
         # WASAPI can omit callbacks while the output is silent. Keep both tracks on the active clock.
         expected_start = round(end_time * RATE) - len(pcm) // 2
         if expected_start - self.frames > RATE // 4:
             self.silence_to(expected_start)
+        if process:
+            pcm = process(max(0, expected_start), pcm)
+        self.level = min(1.0, audioop.rms(pcm, 2) / 6000)
+        self.last_signal = time.monotonic()
         self.wav.writeframes(pcm)
         self.frames += len(pcm) // 2
         self.emit()
@@ -78,6 +130,10 @@ class Capture:
         self.worker = None
         self.dropped = False
         self.error = ""
+        self.echo = EchoReduction() if cfg.get("echoCancellation") and cfg["systemAudio"] else None
+        self.meter_lock = threading.Lock()
+        self.meters = {source: deque(maxlen=METER_BARS) for source in TRACKS}
+        self.meter_at = None
 
     def elapsed(self):
         with self.gate:
@@ -143,16 +199,35 @@ class Capture:
             raise
 
     def _write(self):
+        waiting = deque()
+        def write_mic(data, elapsed):
+            self.tracks["me"].write(data, elapsed, self.echo.filter if self.echo else None)
+
         while True:
             event = self.events.get()
-            if event is None:
-                return
             if not self.error:
                 try:
+                    if event is None:
+                        while waiting:
+                            write_mic(*waiting.popleft())
+                        return
                     speaker, data, elapsed = event
-                    self.tracks[speaker].write(data, elapsed)
+                    if self.echo and "them" in self.tracks:
+                        if speaker == "me":
+                            waiting.append((data, elapsed))
+                        else:
+                            def reference(position, pcm):
+                                self.echo.feed(position, pcm)
+                                return pcm
+                            self.tracks["them"].write(data, elapsed, reference)
+                        while waiting and elapsed - waiting[0][1] >= .12:
+                            write_mic(*waiting.popleft())
+                    else:
+                        self.tracks[speaker].write(data, elapsed)
                 except Exception as exc:
                     self.error = f"Falha ao salvar o áudio: {exc}"
+            if event is None:
+                return
 
     def pause(self):
         with self.gate:
@@ -194,8 +269,22 @@ class Capture:
 
     def status(self):
         now = time.monotonic()
+        levels = {k: t.level if self.running_since is not None and now - t.last_signal < .25 else 0
+                  for k, t in self.tracks.items()}
+        with self.meter_lock:
+            if self.running_since is None:
+                for meter in self.meters.values():
+                    meter.clear()
+                self.meter_at = None
+            elif self.meter_at is None or now - self.meter_at >= METER_PERIOD - .008:
+                gap = now - self.meter_at if self.meter_at is not None else 0
+                missing = min(METER_BARS, max(0, int(gap / METER_PERIOD) - 1)) if gap > .25 else 0
+                for source, meter in self.meters.items():
+                    meter.extend([0] * missing)
+                    meter.append(levels.get(source, 0))
+                self.meter_at = now
+            history = {source: list(meter) for source, meter in self.meters.items()}
         return {"seconds": self.elapsed(), "paused": self.running_since is None,
-                "levels": {k: t.level if self.running_since is not None and now - t.last_signal < .5 else 0
-                           for k, t in self.tracks.items()},
+                "levels": levels, "meters": history, "sources": list(self.tracks),
                 "warnings": self.warnings + ([self.error] if self.error else [])
                 + (["O disco não acompanhou a captura. Alguns trechos ficaram em silêncio."] if self.dropped else [])}

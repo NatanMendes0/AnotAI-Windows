@@ -4,11 +4,13 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import queue
 import secrets
 import sys
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import VERSION, ai
 from .library import save_json
@@ -170,82 +172,224 @@ def instance_lock(directory):
         yield
 
 
+
+REST = {
+    ("GET", "/api/meetings"): "list_meetings",
+    ("GET", "/api/meetings/{id}"): "get_meeting",
+    ("POST", "/api/meetings/search"): "search_meetings",
+    ("GET", "/api/recording/status"): "get_recording_status",
+    ("POST", "/api/recording/start"): "start_recording",
+    ("POST", "/api/recording/stop"): "stop_recording",
+}
+
+
+def openapi(addr, authentication):
+    paths = {}
+    for (method, route), name in REST.items():
+        description, fields, required = TOOLS[name]
+        operation = {"operationId": name, "summary": description,
+                     "responses": {"200": {"description": "Resultado"}}}
+        if method == "GET" and fields:
+            if "{id}" in route:
+                fields, required = {"id": "string"}, ["id"]
+            operation["parameters"] = [
+                {"name": field, "in": "path" if "{" + field + "}" in route else "query",
+                 "required": field in required, "schema": {"type": typ}} for field, typ in fields.items()]
+        if method == "POST" and fields:
+            operation["requestBody"] = {"required": bool(required),
+                                        "content": {"application/json": {"schema": schema(name)["inputSchema"]}}}
+        paths[route] = {method.lower(): operation}
+    value = {"openapi": "3.0.3", "info": {"title": "anotAI", "version": VERSION},
+             "servers": [{"url": addr}], "paths": paths}
+    if authentication:
+        value.update(security=[{"bearer": []}], components={
+            "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}})
+    return value
+
+
+class MCPHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, code, obj=None):
+        data = json.dumps(obj, ensure_ascii=False).encode() if obj is not None else b""
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self):
+        service = self.server.service
+        host = self.headers.get("Host", "").lower()
+        origin = self.headers.get("Origin")
+        local_names = {f"localhost:{service.port}", f"127.0.0.1:{service.port}"}
+        trusted_origin = origin is None or origin in ("http://" + host, "https://" + host)
+        authorized_token = hmac.compare_digest(self.headers.get("Authorization", "").encode(),
+                                                ("Bearer " + service.token).encode())
+        valid = trusted_origin and (service.remote or host in local_names) and (
+            authorized_token or not service.require_token and self.client_address[0] == "127.0.0.1")
+        if not valid:
+            self.send_json(403, {"error": "Acesso negado."})
+        return valid
+
+    def get_args(self, query):
+        params = {name: values[0] for name, values in parse_qs(query).items()}
+        if "limit" in params:
+            params["limit"] = int(params["limit"])
+        return params
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        service = self.server.service
+        target = urlsplit(self.path)
+        path = target.path
+        try:
+            if path == "/sse":
+                return self.sse(service)
+            if path == "/openapi.json":
+                return self.send_json(200, openapi(service.local_url, service.require_token))
+            if path in ("/", "/status"):
+                return self.send_json(200, {"name": "anotAI", "version": VERSION, "status": service.protocol.app.status()})
+            if path == "/mcp":
+                return self.send_json(405)
+            tool = REST.get(("GET", path))
+            if tool:
+                args = self.get_args(target.query) if path == "/api/meetings" else {}
+                return self.send_json(200, service.protocol.tool(tool, args))
+            if path.startswith("/api/meetings/"):
+                ref = unquote(path.removeprefix("/api/meetings/"))
+                lib = service.protocol.app.library
+                args = {"id": next((key for key, folder in lib.folders.items() if folder.name == ref), ref)}
+                return self.send_json(200, service.protocol.tool("get_meeting", args))
+            self.send_json(404)
+        except (KeyError, ValueError, TypeError) as exc:
+            self.send_json(400, {"error": str(exc)})
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        service = self.server.service
+        target = urlsplit(self.path)
+        path = target.path
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 2 * 1024 * 1024:
+                return self.send_json(413)
+            if length and self.headers.get_content_type() != "application/json":
+                return self.send_json(415)
+            obj = json.loads(self.rfile.read(length)) if length else {}
+            if path == "/mcp":
+                result = service.protocol.reply(obj)
+                return self.send_json(202 if result is None else 200, result)
+            if path == "/message":
+                session = parse_qs(target.query).get("sessionId", [""])[0]
+                with service.lock:
+                    mailbox = service.sessions.get(session)
+                if mailbox is None:
+                    return self.send_json(404, {"error": "Sessão SSE não encontrada."})
+                result = service.protocol.reply(obj)
+                if result is not None:
+                    try:
+                        mailbox.put_nowait(result)
+                    except queue.Full:
+                        return self.send_json(429, {"error": "A sessão SSE está ocupada."})
+                return self.send_json(202)
+            tool = REST.get(("POST", path))
+            if path.startswith("/api/tools/"):
+                tool = path.rsplit("/", 1)[-1]
+            if tool:
+                return self.send_json(200, service.protocol.tool(tool, obj))
+            self.send_json(404)
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+            self.send_json(400, {"error": str(exc)})
+
+    def sse(self, service):
+        session, mailbox = secrets.token_urlsafe(24), queue.Queue(maxsize=32)
+        with service.lock:
+            if len(service.sessions) >= 32:
+                return self.send_json(503)
+            service.sessions[session] = mailbox
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(f"event: endpoint\ndata: /message?sessionId={session}\n\n".encode())
+            self.wfile.flush()
+            while service.http is self.server:
+                try:
+                    result = mailbox.get(timeout=10)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                else:
+                    if result is None:
+                        break
+                    data = json.dumps(result, ensure_ascii=False)
+                    self.wfile.write(f"event: message\ndata: {data}\n\n".encode())
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionError, TimeoutError):
+            pass
+        finally:
+            with service.lock:
+                service.sessions.pop(session, None)
+
+
 class LocalServer:
     def __init__(self, app):
         self.protocol = Protocol(app)
         self.path = app.settings.directory / "mcp-session.json"
         self.http = None
         self.token = ""
+        self.address = ""
+        self.port = None
+        self.remote = False
+        self.require_token = True
+        self.sessions = {}
+        self.lock = threading.RLock()
 
-    def start(self, port):
+    @property
+    def clients(self):
+        with self.lock:
+            return len(self.sessions)
+
+    @property
+    def local_url(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def start(self, port, require_auth=True, remote=False):
         self.close()
-        service = self
-        token = secrets.token_urlsafe(32)
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def send_json(self, code, obj=None):
-                data = json.dumps(obj, ensure_ascii=False).encode() if obj is not None else b""
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def authorized(self):
-                host = self.headers.get("Host", "")
-                origin = self.headers.get("Origin")
-                valid = (host in (f"127.0.0.1:{port}", f"localhost:{port}") and
-                         (origin is None or origin == "http://" + host) and
-                         hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token))
-                if not valid:
-                    self.send_json(403, {"error": "Acesso negado."})
-                return valid
-
-            def do_POST(self):
-                if not self.authorized():
-                    return
-                try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= 2 * 1024 * 1024:
-                        return self.send_json(413)
-                    if self.headers.get_content_type() != "application/json":
-                        return self.send_json(415)
-                    obj = json.loads(self.rfile.read(length))
-                    if self.path == "/mcp":
-                        result = service.protocol.reply(obj)
-                        self.send_json(202 if result is None else 200, result)
-                    elif self.path.startswith("/api/tools/"):
-                        self.send_json(200, service.protocol.tool(self.path.split("/")[-1], obj))
-                    else:
-                        self.send_json(404)
-                except (ValueError, KeyError, TypeError, RuntimeError) as exc:
-                    self.send_json(400, {"error": str(exc)})
-
-            def do_GET(self):
-                if not self.authorized():
-                    return
-                if self.path == "/openapi.json":
-                    paths = {"/api/tools/" + n: {"post": {"operationId": n, "summary": TOOLS[n][0],
-                             "requestBody": {"content": {"application/json": {"schema": schema(n)["inputSchema"]}}},
-                             "responses": {"200": {"description": "Resultado"}}}} for n in TOOLS}
-                    self.send_json(200, {"openapi": "3.0.3", "info": {"title": "AnotAI", "version": VERSION},
-                        "paths": paths, "security": [{"bearer": []}], "components": {"securitySchemes":
-                        {"bearer": {"type": "http", "scheme": "bearer"}}}})
-                else:
-                    self.send_json(405 if self.path == "/mcp" else 404)
-        self.http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        self.token = token
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
-        save_json(self.path, {"port": port, "token": token})
+        self.token = secrets.token_urlsafe(32)
+        self.remote, self.require_token = remote, require_auth or remote
+        bind = "0.0.0.0" if remote else "127.0.0.1"
+        http = ThreadingHTTPServer((bind, port), MCPHandler)
+        http.service = self
+        self.port = http.server_port
+        self.address = f"http://{bind}:{self.port}"
+        try:
+            save_json(self.path, {"port": self.port, "token": self.token})
+        except OSError:
+            http.server_close()
+            self.token = self.address = ""
+            raise
+        self.http = http
+        threading.Thread(target=http.serve_forever, daemon=True).start()
 
     def close(self):
         if self.http:
-            self.http.shutdown()
-            self.http.server_close()
-            self.http = None
-            self.token = ""
+            http, self.http = self.http, None
+            with self.lock:
+                for client in self.sessions.values():
+                    try:
+                        client.put_nowait(None)
+                    except queue.Full:
+                        pass
+                self.sessions.clear()
+            http.shutdown()
+            http.server_close()
+            self.token = self.address = ""
             self.path.unlink(missing_ok=True)
 
 

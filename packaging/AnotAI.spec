@@ -27,7 +27,7 @@ analysis = Analysis([str(root / "launch.py")], pathex=[str(root)],
            (str(root / "LICENSE"), "."), (str(vendor / "whisper.cpp/LICENSE"), "whisper"),
            (str(root / "packaging/Whisper-model-LICENSE.txt"), "models"),
            (str(vendor / "models/ggml-base.bin"), "models")],
-    hiddenimports=["webview.platforms.winforms", "webview.platforms.edgechromium", "truststore"],
+    hiddenimports=["webview.platforms.winforms", "webview.platforms.edgechromium", "pystray._win32", "truststore"],
     excludes=["tkinter", "PyQt5", "PyQt6", "PySide6"])
 pyz = PYZ(analysis.pure)
 def executable(name, console):
