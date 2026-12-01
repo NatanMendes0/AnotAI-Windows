@@ -1,0 +1,153 @@
+"""Entry point shared by AnotAI.exe and the console companion AnotAI-cli.exe."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+
+from anotai import VERSION
+from anotai.controller import Controller
+from anotai.library import Library, read_json, save_json
+from anotai.mcp import LocalServer, Protocol, instance_lock, stdio
+from anotai.settings import Settings
+
+
+def selftest(out):
+    from anotai import transcription
+    from anotai.desktop import UI
+    result = {"ok": False, "version": VERSION}
+    try:
+        with tempfile.TemporaryDirectory() as path:
+            lib = Library(Path(path) / "Biblioteca")
+            key = lib.create("Teste")["id"]
+            lib.edit(key, lambda m: m.update(notesMD="Anotação"))
+            assert Library(lib.root).get(key)["notesMD"] == "Anotação"
+            assert len(lib.builtins) == 6
+        assert all((UI / name).is_file() for name in ("index.html", "app.js", "style.css", "anotai.png", "pin.html"))
+        if sys.platform == "win32":
+            import pyaudiowpatch
+            import webview.platforms.edgechromium
+            from anotai.settings import crypt
+            assert crypt(crypt(b"anotai"), decrypt=True) == b"anotai"
+            result["portAudio"] = pyaudiowpatch.get_portaudio_version_text()
+            exe = transcription.binary()
+            if getattr(sys, "frozen", False):
+                assert exe
+                subprocess.run([exe, "--help"], check=True, capture_output=True, timeout=15)
+        result["ok"] = True
+    except Exception as exc:
+        result["error"] = repr(exc)
+    if out:
+        save_json(Path(out), result)
+    elif sys.stdout:
+        print(json.dumps(result))
+    return 0 if result["ok"] else 1
+
+
+def main():
+    from anotai import updater
+    try:
+        import truststore
+        truststore.inject_into_ssl()
+    except ImportError:
+        pass
+    args = argparse.ArgumentParser(prog="AnotAI")
+    args.add_argument("--version", action="version", version=VERSION)
+    args.add_argument("--selftest", nargs="?", const="", metavar="JSON")
+    args.add_argument("--ui-smoke", metavar="JSON")
+    args.add_argument("--transcribe", metavar="WAV")
+    args.add_argument("--mcp", action="store_true")
+    args.add_argument("--mcp-serve", action="store_true")
+    args.add_argument("--port", type=int)
+    args.add_argument(updater.TRIAL_ARG, dest="trial")
+    args.add_argument(updater.ROLLBACK_ARG, dest="rollback", action="store_true")
+    opts = args.parse_args()
+    if opts.selftest is not None:
+        return selftest(opts.selftest)
+    from anotai.desktop import run
+    if opts.ui_smoke:
+        out = Path(opts.ui_smoke).resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            run(Controller(Settings(Path(tmp) / "Perfil"), Library(Path(tmp) / "Biblioteca")), smoke_path=out)
+        return 0 if (read_json(out) or {}).get("ok") else 1
+    settings = Settings()
+    if opts.transcribe:
+        import wave
+        from anotai import transcription
+        from anotai.audio import RATE
+        path = Path(opts.transcribe)
+        with wave.open(str(path), "rb") as audio:
+            frames = audio.getnframes()
+        cfg = settings.snapshot()
+        chunk = cfg["interval"] * RATE
+        for start in range(0, frames, chunk):
+            for seg in transcription.transcribe(settings, cfg, path, start, min(chunk, frames - start)):
+                print(seg["text"], flush=True)
+        return 0
+    root = updater.install_root()
+    if opts.mcp:
+        import requests
+        session = read_json(settings.directory / "mcp-session.json", {})
+        if session and settings.snapshot()["mcpEnabled"]:
+            url = f"http://127.0.0.1:{int(session['port'])}/mcp"
+            client = requests.Session()
+            client.trust_env = False
+            def forward(obj):
+                res = client.post(url, json=obj, headers={"Authorization": "Bearer " + session["token"]},
+                                  timeout=(2, 600), allow_redirects=False)
+                res.raise_for_status()
+                return res.json() if res.content else None
+            try:
+                forward({"jsonrpc": "2.0", "id": 0, "method": "ping"})
+            except requests.ConnectionError:
+                pass
+            else:
+                stdio(forward)
+                return 0
+    if root and not (opts.trial or opts.rollback or opts.mcp or opts.mcp_serve):
+        active = updater.active_executable(root, VERSION)
+        if active:
+            updater.spawn(active)
+            return 0
+    with instance_lock(settings.directory):
+        app = Controller(settings)
+        if opts.mcp:
+            try:
+                stdio(Protocol(app).reply)
+            finally:
+                if app.capture:
+                    app.stop()
+            return 0
+        if opts.mcp_serve:
+            server = LocalServer(app)
+            try:
+                server.start(opts.port or settings.snapshot()["mcpPort"])
+                print("Servidor MCP local ativo. O token e a porta estão em", server.path, file=sys.stderr)
+                threading.Event().wait()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.close()
+                if app.capture:
+                    app.stop()
+            return 0
+        candidate = run(app, trial=opts.trial or "")
+    if candidate:
+        updater.restart_into(root, candidate, Path(sys.executable))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as error:
+        if sys.stderr is not None:
+            print(str(error), file=sys.stderr)
+        elif sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, str(error), "AnotAI", 0x10)
+        raise SystemExit(1)

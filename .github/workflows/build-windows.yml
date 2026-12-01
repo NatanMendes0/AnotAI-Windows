@@ -1,0 +1,125 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main, 'codex/**']
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Conferir versão e dependências
+        run: |
+          $version = python -c "from anotai import VERSION; print(VERSION)"
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Versão inválida.' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'A tag precisa coincidir com anotai.VERSION.' }
+          "ANOTAI_VERSION=$version" >> $env:GITHUB_ENV
+          "ANOTAI_PACKAGE=AnotAI-windows-x64-v$version" >> $env:GITHUB_ENV
+          python -m pip install -r requirements.txt "pyinstaller==6.16.0"
+      - name: Testar aplicação e interface
+        run: |
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check ui/app.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check ui/pin.js
+      - name: Obter whisper.cpp v1.8.2
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: 4979e04f5dcaccb36057e059bbaed8a2f5288315
+          path: vendor/whisper.cpp
+          persist-credentials: false
+      - name: Compilar o Whisper para CPU x64
+        run: |
+          cmake -S vendor/whisper.cpp -B vendor/whisper-build -A x64 -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build vendor/whisper-build --config Release --target whisper-cli --parallel 4
+      - name: Cache do modelo multilíngue
+        uses: actions/cache@v4
+        with:
+          path: vendor/models/ggml-base.bin
+          key: whisper-base-465707469ff3a37a2b9b8d8f89f2f99de7299dac
+      - name: Preparar e conferir modelo para uso offline
+        run: |
+          python -c "from anotai.settings import Settings; from anotai.transcription import download; download(Settings('vendor'), 'base', lambda *_: None)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash vendor/models/ggml-base.bin -Algorithm SHA1).Hash -ne '465707469ff3a37a2b9b8d8f89f2f99de7299dac') { throw 'Modelo inválido.' }
+      - name: Gerar executáveis e ZIP
+        run: |
+          python -m PyInstaller --noconfirm packaging/AnotAI.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in 'AnotAI', 'AnotAI-cli') {
+            Copy-Item packaging/AnotAI.exe.config "dist/AnotAI/$name.exe.config"
+          }
+          python -c "import os, shutil; shutil.make_archive(os.environ['ANOTAI_PACKAGE'], 'zip', 'dist/AnotAI')"
+      - name: Verificar o pacote extraído e transcrever uma amostra offline
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'AnotAI extraído'
+          python -c "from anotai.updater import extract_package; from pathlib import Path; import sys; extract_package(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])" "$env:ANOTAI_PACKAGE.zip" "$stage" "v$env:ANOTAI_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-Item "$stage/AnotAI.exe"
+          if ($exe.VersionInfo.ProductVersion -ne $env:ANOTAI_VERSION) { throw 'Versão do executável incorreta.' }
+          $probe = Join-Path $env:RUNNER_TEMP 'selftest.json'
+          $p = Start-Process $exe.FullName -WorkingDirectory $stage -ArgumentList "--selftest ""$probe""" -Wait -PassThru
+          $result = Get-Content $probe -Raw | ConvertFrom-Json
+          if ($p.ExitCode -ne 0 -or !$result.ok -or $result.version -ne $env:ANOTAI_VERSION) { throw "Autoteste falhou: $($result.error)" }
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'perfil-cli'
+          python -c "from anotai.settings import Settings; Settings().save({'language':'en'})"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $text = & "$stage/AnotAI-cli.exe" --transcribe vendor/whisper.cpp/samples/jfk.wav
+          if ($LASTEXITCODE -ne 0 -or ($text -join ' ') -notmatch 'country') { throw "Falha ao transcrever JFK: $text" }
+      - name: Abrir o WebView2 e salvar uma nota no executável extraído
+        timeout-minutes: 3
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'AnotAI extraído'
+          $probe = Join-Path $env:RUNNER_TEMP 'interface.json'
+          $p = Start-Process "$stage/AnotAI.exe" -WorkingDirectory $stage -ArgumentList "--ui-smoke ""$probe""" -Wait -PassThru
+          $result = Get-Content $probe -Raw | ConvertFrom-Json
+          if ($p.ExitCode -ne 0 -or !$result.ok) { throw "Falha na interface: $($result.error)" }
+      - name: Disponibilizar ZIP para download
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.ANOTAI_PACKAGE }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: package
+          merge-multiple: true
+          skip-decompress: true
+      - name: Publicar release da tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" package/*.zip --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

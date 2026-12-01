@@ -1,0 +1,188 @@
+import json
+from array import array
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from io import BytesIO
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import MagicMock, patch
+import wave
+import zipfile
+
+from anotai import ai, audio, transcription, updater
+from anotai.controller import Controller
+from anotai.library import Library, now, read_json, save_json, uid
+from anotai.mcp import Protocol, TOOLS
+from anotai.settings import Settings
+
+
+class PortTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name)
+        self.settings = Settings(self.tmp / "Perfil")
+        self.lib = Library(self.tmp / "Biblioteca")
+        self.app = Controller(self.settings, self.lib)
+
+    def test_import_mac_format_and_folder_rename(self):
+        key, category = uid(), uid()
+        folder = self.lib.meetings / "2026-11-30-renomeada"
+        doc = {"id": key, "folderName": "../pasta-antiga", "title": "Alinhamento", "createdAt": now(),
+               "notesMD": "Ação prevista", "categoryID": category, "futureField": True,
+               "transcript": [{"id": uid(), "speaker": "them", "start": 4, "end": 6, "text": "Orçamento."}]}
+        save_json(folder / "meeting.json", doc)
+        save_json(self.lib.root / "categories.json", [{"id": category, "name": "Time"}])
+        lib = Library(self.lib.root)
+        self.assertEqual(lib.list("orçamento")[0]["id"], key)
+        lib.edit(key.lower(), lambda m: m.update(notesMD="Nota editada"))
+        self.assertEqual(read_json(folder / "meeting.json")["folderName"], folder.name)
+        self.assertTrue(lib.get(key)["futureField"])
+        self.assertEqual((folder / "notes.md").read_text(encoding="utf-8"), "Nota editada")
+        self.assertIn("Outros", (folder / "transcript.md").read_text(encoding="utf-8"))
+        self.assertEqual(lib.categories[0]["id"], category)
+
+    def test_independent_simultaneous_edits(self):
+        key = self.lib.create()["id"]
+        with ThreadPoolExecutor(2) as pool:
+            edits = [pool.submit(self.app.edit, key, k, v) for k, v in (("title", "Manual"), ("notesMD", "Ação"))]
+            for f in edits:
+                f.result()
+        self.app.summarize(key)
+        self.assertEqual(self.lib.get(key)["title"], "Manual")
+        self.assertIn("Ação", self.lib.get(key)["enhancedMD"])
+
+    def test_categories_templates_and_safe_copy(self):
+        cat = self.lib.category("Pesquisa")
+        key = self.lib.create(category_id=cat)["id"]
+        self.lib.save_template("Temas", "Objetivo\nPróximos passos")
+        self.assertEqual(len(self.lib.templates()), 7)
+        self.lib.category("", cat)
+        self.assertIsNone(self.lib.get(key)["categoryID"])
+        self.app.change_library(self.tmp / "Cópia", copy=True)
+        self.assertEqual(self.app.library.get(key)["id"], key)
+        self.assertTrue(self.lib.folder(key).exists())
+        with self.assertRaises(ValueError):
+            self.app.change_library(self.lib.root, copy=True)
+
+    def test_deletion_preserves_audio_in_trash(self):
+        key = self.lib.create()["id"]
+        (self.lib.folder(key) / "mic.wav").write_bytes(b"audio")
+        self.app.delete(key)
+        self.assertEqual(self.lib.list(), [])
+        self.assertEqual(next((self.lib.root / "Lixeira").glob("*/mic.wav")).read_bytes(), b"audio")
+
+    def test_tracks_resample_and_emit_independent_offsets(self):
+        chunks = []
+        with ExitStack() as stack:
+            for filename, channels in (("mic.wav", 1), ("system.wav", 2)):
+                t = audio.Track(self.tmp / filename, 48000, channels, 1, lambda *args: chunks.append(args), stack)
+                t.write(array("h", [400] * channels * 48000).tobytes(), 1)
+                t.silence_to(24000)
+                t.emit(final=True)
+        for name in audio.TRACKS.values():
+            parts = [(s, n) for p, s, n in chunks if p.name == name]
+            self.assertEqual(parts, [(0, 16000), (16000, 8000)])
+            with wave.open(str(self.tmp / name), "rb") as w:
+                self.assertEqual((w.getnchannels(), w.getframerate(), w.getnframes()), (1, 16000, 24000))
+                w.setpos(16000)
+                self.assertEqual(w.readframes(8000), bytes(16000))
+
+    def test_pause_resume_stops_device_and_excludes_pause(self):
+        class Stream:
+            active = False
+            def start_stream(self): self.active = True
+            def stop_stream(self): self.active = False
+            def is_active(self): return self.active
+            def close(self): self.active = False
+        device = {"index": 0, "defaultSampleRate": 16000, "maxInputChannels": 1}
+        pa = MagicMock()
+        pa.get_default_input_device_info.return_value = device
+        pa.open.return_value = stream = Stream()
+        context = MagicMock()
+        context.__enter__.return_value = pa
+        module = types.SimpleNamespace(PyAudio=lambda: context, paInt16=8, paContinue=0)
+        cfg = self.settings.snapshot() | {"systemAudio": False}
+        c = audio.Capture(self.tmp, cfg, lambda *args: None)
+        with patch.dict(sys.modules, {"pyaudiowpatch": module}), patch("anotai.audio.time.monotonic") as clock:
+            clock.return_value = 2
+            c.start()
+            clock.return_value = 3
+            c.pause()
+            self.assertFalse(stream.active)
+            clock.return_value = 14
+            self.assertEqual(c.elapsed(), 1)
+            c.resume()
+            self.assertTrue(stream.active)
+            clock.return_value = 15
+            self.assertEqual(c.stop(), 2)
+        self.assertFalse((self.tmp / "system.wav").exists())
+        with wave.open(str(self.tmp / "mic.wav"), "rb") as wav:
+            self.assertEqual(wav.getnframes(), 32000)
+
+    def test_transcription_silence_source_and_offset(self):
+        sample = array("h", [0]*16000 + [1500]*16000).tobytes()
+        path = self.tmp / "system.wav"
+        path.write_bytes(transcription.wav_data(sample))
+        with patch.object(transcription, "_local", return_value=[(0, .5, "Primeiro"), (.5, 1, "[música]")]) as local:
+            self.assertEqual(transcription.transcribe(self.settings, self.settings.snapshot(), path, 0, 16000), [])
+            local.assert_not_called()
+            out = transcription.transcribe(self.settings, self.settings.snapshot(), path, 16000, 16000)
+        self.assertEqual([(s["speaker"], s["start"], s["end"], s["text"]) for s in out], [("them", 1, 1.5, "Primeiro")])
+
+    def test_failed_retranscription_keeps_existing_transcript(self):
+        key = self.lib.create()["id"]
+        old = [{"id": uid(), "speaker": "me", "start": 0, "end": 1, "text": "Anterior"}]
+        self.lib.edit(key, lambda m: m.update(transcript=old))
+        (self.lib.folder(key) / "mic.wav").write_bytes(transcription.wav_data(bytes(32000)))
+        with patch.object(transcription, "ready", return_value=True), patch.object(transcription, "transcribe", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.app.retranscribe(key)
+        self.assertEqual(self.lib.get(key)["transcript"], old)
+
+    def test_assistant_reply_stays_in_original_conversation(self):
+        a = self.app.conversation("new")["selectedID"]
+        def switch(*args):
+            self.app.conversation("new", text="Outro assunto")
+            return "Próximo passo"
+        with patch.object(ai, "complete", side_effect=switch):
+            archive = self.app.assistant(a, "Qual a ação?")
+        self.assertNotEqual(archive["selectedID"], a)
+        self.assertEqual(archive["conversations"][0]["messages"], [])
+        self.assertEqual(archive["conversations"][1]["messages"][-1]["text"], "Próximo passo")
+
+    def test_mcp_normal_entry_points(self):
+        protocol = Protocol(self.app)
+        def rpc(method, **params):
+            return protocol.reply({"jsonrpc": "2.0", "id": "1", "method": method, "params": params})["result"]
+        self.assertEqual(len(rpc("tools/list")["tools"]), len(TOOLS))
+        doc = json.loads(rpc("tools/call", name="create_meeting", arguments={"title":"Projeto", "notes":"Entrega"})["content"][0]["text"])
+        key = doc["id"]
+        protocol.tool("update_notes", {"id":key, "notes":"Hoje", "append":True})
+        self.assertEqual(self.lib.get(key)["notesMD"], "Entrega\nHoje")
+        content = rpc("resources/read", uri="anotai://meetings/" + key)["contents"]
+        self.assertEqual(json.loads(content[0]["text"])["title"], "Projeto")
+        self.assertTrue(rpc("tools/call", name="get_meeting", arguments={"id":"inexistente"})["isError"])
+
+    def test_key_storage_and_redaction(self):
+        fake = lambda value, decrypt=False: bytes(byte ^ 73 for byte in value)
+        with patch("anotai.settings.crypt", side_effect=fake):
+            self.settings.save({}, {"groq": "secret-1\nsecret-2\nsecret-1"})
+            self.assertNotIn("secret-", self.settings.path.read_text(encoding="utf-8"))
+            s = Settings(self.settings.directory)
+            self.assertEqual(s.stt_keys("groq"), ["secret-1","secret-2"])
+            self.assertNotIn("secret-", json.dumps(s.snapshot()))
+            s.save({"openaiURL": "https://example.invalid/v1"}, {"openai":"custom-key"})
+            self.assertEqual(s.stt_keys("openai"), [])
+
+    def test_update_rejects_missing_runtime_and_unsafe_path(self):
+        for name in ("AnotAI.exe", "../fora"):
+            archive = self.tmp / "package.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(name, b"test")
+            with self.assertRaises(updater.UpdateError):
+                updater.extract_package(archive, self.tmp / "stage", "v1.0.0")
+            self.assertFalse((self.tmp / "stage").exists())

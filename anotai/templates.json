@@ -1,0 +1,191 @@
+[
+  {
+    "id": "auto",
+    "name": "Padrão Executivo",
+    "description": "Estrutura equilibrada para reuniões em geral.",
+    "promptHint": "Resumo Executivo, Deliberações e Discussão Técnica, Decisões Tomadas e Plano de Ação.",
+    "sections": [
+      {
+        "id": "02A1CC76-6667-5D88-8C52-4020CBDF9CDD",
+        "title": "Resumo Executivo",
+        "hint": "Visão geral objetiva de três a cinco frases sobre o objetivo e o andamento da reunião."
+      },
+      {
+        "id": "6F556A03-AC89-5F7B-B748-CECD3EBAA6FA",
+        "title": "Deliberações e Discussão Técnica",
+        "hint": "Principais pontos discutidos agrupados por tópico com contexto técnico e status."
+      },
+      {
+        "id": "972F3A35-AC3C-5D62-A3AC-2457F9ABC9D7",
+        "title": "Decisões Tomadas",
+        "hint": "Decisões e definições registradas na conversa."
+      },
+      {
+        "id": "74025A7B-8498-5642-92DF-D26A54C1ECC0",
+        "title": "Plano de Ação",
+        "hint": "Tabela ou lista de tarefas com responsável e prazo/momento acordados."
+      }
+    ],
+    "isBuiltin": true
+  },
+  {
+    "id": "one_on_one",
+    "name": "1:1 / Alinhamento Individual",
+    "description": "Check-in pessoal e alinhamento individual entre duas pessoas.",
+    "promptHint": "",
+    "sections": [
+      {
+        "id": "A1376D48-85F8-5025-9073-855D1692A025",
+        "title": "Como as coisas estão",
+        "hint": "Clima, vitórias e atualizações gerais."
+      },
+      {
+        "id": "6D358B38-077A-577F-98C4-7C9D9645C722",
+        "title": "Tópicos Discutidos",
+        "hint": "Principais temas levantados."
+      },
+      {
+        "id": "EBC407CC-FBD0-5953-978B-B627AB79EBF8",
+        "title": "Feedbacks",
+        "hint": "Feedbacks compartilhados em ambas as direções."
+      },
+      {
+        "id": "A84A3186-5240-5D22-85D4-E1D29CEB0032",
+        "title": "Ações e Compromissos",
+        "hint": "Compromissos firmados com prazos."
+      }
+    ],
+    "isBuiltin": true
+  },
+  {
+    "id": "standup",
+    "name": "Daily / Standup",
+    "description": "Sincronização diária de equipe.",
+    "promptHint": "",
+    "sections": [
+      {
+        "id": "8093FED3-A570-565F-9FD5-F7548A0D73C2",
+        "title": "Concluído",
+        "hint": "O que foi finalizado desde o último encontro, agrupado por tarefa ou projeto."
+      },
+      {
+        "id": "957F3604-24B0-5434-8AFA-557DCE1C83FF",
+        "title": "Em andamento",
+        "hint": "O que está sendo feito no momento."
+      },
+      {
+        "id": "4B131404-810D-51E6-BBD2-6AE696EC8DAA",
+        "title": "Impedimentos",
+        "hint": "Bloqueios ou necessidades de ajuda."
+      },
+      {
+        "id": "1898C2E7-BEC6-5FFF-9A65-4ACE25B233C5",
+        "title": "Ações do dia",
+        "hint": "Próximos passos combinados na daily."
+      }
+    ],
+    "isBuiltin": true
+  },
+  {
+    "id": "weekly_sync",
+    "name": "Alinhamento Semanal",
+    "description": "Alinhamento semanal de time ou projeto.",
+    "promptHint": "",
+    "sections": [
+      {
+        "id": "778435B6-9CA0-5157-9EB7-36BF19B0AF7F",
+        "title": "Resumo da Semana",
+        "hint": "Panorama geral do progresso e prioridades."
+      },
+      {
+        "id": "9FF222D4-AAD2-56A6-A890-74F4F13AFFAA",
+        "title": "Atualizações por Projeto",
+        "hint": "Status e entregas de cada frente."
+      },
+      {
+        "id": "37AEF333-7119-5593-843F-98F810A12742",
+        "title": "Riscos e Pontos de Atenção",
+        "hint": "Itens atrasados, gargalos ou preocupações."
+      },
+      {
+        "id": "A11F5EFD-3149-5DF3-8805-61F041B88FA6",
+        "title": "Decisões",
+        "hint": "Deliberações e caminhos escolhidos."
+      },
+      {
+        "id": "EA693DC0-8415-5E04-8FB2-198AFFD9725B",
+        "title": "Plano de Ação",
+        "hint": "Tarefas, responsáveis e prazos."
+      }
+    ],
+    "isBuiltin": true
+  },
+  {
+    "id": "sales_discovery",
+    "name": "Comercial / Descoberta",
+    "description": "Reunião de alinhamento com cliente ou prospect.",
+    "promptHint": "",
+    "sections": [
+      {
+        "id": "AA791137-51A2-53F2-A4E9-EFEC1882E28F",
+        "title": "Contexto e Objetivos",
+        "hint": "Situação apresentada, escopo da conversa e objetivos citados."
+      },
+      {
+        "id": "71F8CA58-0C11-581B-967C-C39027CA62D8",
+        "title": "Dores e Necessidades",
+        "hint": "Problemas descritos e objetivos buscados."
+      },
+      {
+        "id": "DBF41DAC-7908-5262-9C0E-772B08F98249",
+        "title": "Cenário Atual",
+        "hint": "Processos, sistemas e ferramentas atuais."
+      },
+      {
+        "id": "1D573464-3AD7-5C01-A73F-C72A433103AC",
+        "title": "Orçamento e Cronograma",
+        "hint": "Expectativas de prazo, orçamento e decisão."
+      },
+      {
+        "id": "D1036374-6AA8-5429-886D-21120A5678DE",
+        "title": "Próximos Passos",
+        "hint": "Ações combinadas de acompanhamento."
+      }
+    ],
+    "isBuiltin": true
+  },
+  {
+    "id": "interview",
+    "name": "Entrevista",
+    "description": "Avaliação e alinhamento de candidatos.",
+    "promptHint": "",
+    "sections": [
+      {
+        "id": "1D8E7931-5046-5622-9861-E02B32C42771",
+        "title": "Perfil e Trajetória",
+        "hint": "Experiência anterior e pontos fortes citados."
+      },
+      {
+        "id": "4B287538-ED50-58F2-B1C8-F63E39D35AE6",
+        "title": "Perguntas e Respostas Chave",
+        "hint": "Perguntas centrais e como o candidato respondeu."
+      },
+      {
+        "id": "305D0E7A-383D-57B0-9497-E91143AB872E",
+        "title": "Pontos Fortes",
+        "hint": "Destaques positivos."
+      },
+      {
+        "id": "4019C71B-0E8C-5979-AC0F-44057BBB179E",
+        "title": "Pontos de Atenção",
+        "hint": "Possíveis gaps técnicos ou culturais."
+      },
+      {
+        "id": "BDC702AC-2E83-5574-9DE7-672B9DC47531",
+        "title": "Próximos Passos",
+        "hint": "Ações no processo seletivo."
+      }
+    ],
+    "isBuiltin": true
+  }
+]

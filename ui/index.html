@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="pt-BR"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AnotAI</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script>
+</head><body>
+<div id="shell">
+  <aside class="sidebar panel">
+    <button id="brand" class="brand"><img src="anotai.png" alt="">AnotAI</button>
+    <div class="side-actions"><button id="record" class="primary">● &nbsp; Nova reunião</button>
+      <button id="record-menu" title="Gravar em categoria" aria-label="Gravar em categoria">⋯</button></div>
+    <button id="new-note">＋ &nbsp; Reunião sem gravar</button>
+    <input id="search" type="search" aria-label="Buscar reuniões" placeholder="Buscar reuniões">
+    <div class="caption row"><span>Biblioteca</span><button id="add-category" class="icon" title="Criar categoria" aria-label="Criar categoria">＋</button></div>
+    <nav id="library" aria-label="Reuniões"></nav>
+    <div class="side-foot"><button id="assistant-link">Assistente IA</button><button id="settings-link">Configurações</button>
+      <span id="version" class="muted small"></span></div>
+  </aside>
+  <main>
+    <section id="home" class="page panel"><div class="home-inner">
+      <img src="anotai.png" width="76" height="76" alt="">
+      <h1>Antes de gravar</h1><p class="lead">Confira como o AnotAI vai registrar sua reunião.</p>
+      <dl class="facts"><div><dt>Captura</dt><dd id="home-audio"></dd></div>
+        <div><dt>Transcrição</dt><dd id="home-stt"></dd></div>
+        <div><dt>Resumo</dt><dd id="home-ai"></dd></div>
+        <div><dt>Biblioteca</dt><dd id="home-path"></dd></div></dl>
+      <button id="home-record" class="primary">Iniciar gravação</button>
+      <button id="home-config">Ajustar captura</button>
+    </div></section>
+    <section id="meeting" class="page" hidden>
+      <header class="panel meeting-head">
+        <div class="row"><span id="meeting-date" class="caption"></span><span class="muted small">Feito por Natan Mendes 🤖</span></div>
+        <input id="title" class="title" aria-label="Título da reunião">
+        <div class="toolbar"><label>Categoria<select id="category"></select></label>
+          <label>Template do resumo<select id="template"></select></label>
+          <div class="actions"><button id="summarize" class="primary">Gerar resumo</button><button id="more" aria-label="Ações da reunião">⋯</button></div></div>
+      </header>
+      <div id="split">
+        <section class="panel editor-pane"><div class="tabs" id="note-tabs" aria-label="Conteúdo da reunião">
+          <button data-tab="notes">Notas</button><button data-tab="summary">Resumo por IA</button><button data-tab="prompt">Prompt</button></div>
+          <textarea id="notes" aria-label="Notas da reunião" placeholder="Escreva suas notas durante a reunião…"></textarea>
+          <article id="summary" class="reading" hidden></article>
+          <div id="prompt-pane" class="scroll" hidden><button id="copy-prompt">Copiar prompt</button><pre id="prompt"></pre></div>
+        </section>
+        <div id="divider" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Largura do painel da transcrição"></div>
+        <section class="panel right-pane"><div id="side-tabs" class="tabs"><button data-tab="transcript">Transcrição</button><button data-tab="chat">Perguntar à IA</button></div>
+          <div id="transcript-pane"><div id="segments" class="scroll"></div><button id="retranscribe">Retranscrever áudio</button></div>
+          <div id="chat-pane" hidden><div id="messages" class="scroll"></div>
+            <form id="ask-form"><textarea id="question" aria-label="Pergunta à reunião" placeholder="Pergunte sobre esta reunião…" rows="2"></textarea><button class="primary">Enviar</button></form></div>
+        </section>
+      </div>
+    </section>
+    <section id="assistant" class="page panel" hidden><header class="row"><h1>Assistente IA</h1><button id="new-chat">＋ Nova conversa</button></header>
+      <div class="assistant-grid"><aside><input id="chat-search" type="search" placeholder="Buscar conversas" aria-label="Buscar conversas"><nav id="conversations"></nav></aside>
+      <div class="assistant-body"><div class="row"><h2 id="chat-title">Conversas</h2><button id="chat-more" aria-label="Ações da conversa">⋯</button></div>
+      <div class="scroll" id="assistant-messages"></div><form id="assistant-form"><textarea id="assistant-input" rows="2" aria-label="Mensagem ao assistente" placeholder="Pergunte sobre suas reuniões…"></textarea><button class="primary">Enviar</button></form></div></div>
+    </section>
+    <div id="record-bar" class="panel" hidden><b id="record-state"></b><time id="elapsed"></time>
+      <label>Microfone <meter id="mic-level" min="0" max="1"></meter></label>
+      <label>Computador <meter id="system-level" min="0" max="1"></meter></label>
+      <button id="pause">Pausar</button><button id="stop" class="danger">Parar</button></div>
+    <p id="record-notice" role="status" hidden></p>
+  </main>
+</div>
+<dialog id="settings"><div class="dialog-head"><h2>Configurações</h2><button class="icon" data-close="settings" aria-label="Fechar">×</button></div>
+  <div class="settings-grid"><nav id="settings-nav"></nav><section id="settings-content"></section></div></dialog>
+<dialog id="menu"><div class="dialog-head"><h2 id="menu-title"></h2><button class="icon" data-close="menu" aria-label="Fechar">×</button></div><div id="menu-items"></div></dialog>
+<dialog id="entry"><form id="entry-form"><h2 id="entry-title"></h2><label id="entry-label"></label><textarea id="entry-value" rows="2"></textarea>
+  <div class="actions"><button type="button" data-close="entry">Cancelar</button><button class="primary">Salvar</button></div></form></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>
