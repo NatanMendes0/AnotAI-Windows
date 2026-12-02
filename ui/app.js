@@ -51,7 +51,8 @@ function theme() {
   const {theme,zoom}=state.data.settings;
   document.documentElement.dataset.theme=theme==="auto" ? (matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light") : theme;
   document.documentElement.style.setProperty("--scale",zoom/100);
-  $("brand").querySelector("img").sizes=`${28 * zoom / 100}px`;
+  const icon=$("brand").querySelector("img"), iconSize=`${28 * zoom / 100}px`;
+  if(icon.sizes!==iconSize)icon.sizes=iconSize;
   setIcon($("theme-toggle"),document.documentElement.dataset.theme==="dark"?"sun":"moon");
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(state.data) theme();});

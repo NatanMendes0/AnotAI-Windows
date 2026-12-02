@@ -4,7 +4,7 @@ Grave, transcreva e organize suas reuniões no Windows. O anotAI captura seu mic
 
 ## Baixar e abrir
 
-1. Abra a release mais recente e, em **Assets**, baixe **AnotAI-windows-x64-vX.Y.Z-Setup.exe**. Execute o instalador e abra **anotAI** pelo menu Iniciar. [Baixar a versão mais recente](https://github.com/NatanMendes0/AnotAI-Windows/releases/latest)
+1. Abra a release mais recente e procure **AnotAI-windows-x64-vX.Y.Z-Setup.exe** em **Assets**. Quando disponível, execute o instalador e abra **anotAI** pelo menu Iniciar. [Baixar a versão mais recente](https://github.com/NatanMendes0/AnotAI-Windows/releases/latest)
 2. Para usar a versão portátil, baixe **AnotAI-windows-x64-vX.Y.Z.zip**, escolha **Extrair tudo** e abra **AnotAI.exe**. Mantenha a pasta **_internal** ao lado do executável.
 3. Use Windows 10 ou 11 x64 com o Microsoft Edge WebView2 Runtime. Na primeira abertura, escolha a pasta da biblioteca e revise as fontes de áudio. O pacote inclui Python, o motor Whisper para CPU e o modelo **Base multilíngue** para transcrever em português offline. [WebView2 Runtime da Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/)
 

@@ -110,6 +110,19 @@ jobs:
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           & $iscc "/DAppVersion=$env:ANOTAI_VERSION" packaging/AnotAI.iss
           if ($LASTEXITCODE -ne 0 -or !(Test-Path $env:ANOTAI_SETUP)) { throw 'O instalador não foi gerado.' }
+      - name: Disponibilizar instalador para download
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.ANOTAI_SETUP }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+      - name: Baixar o instalador do GitHub Actions
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ANOTAI_SETUP }}
+          path: downloaded-setup
       - name: Atualizar uma instalação da release anterior baixada do GitHub
         timeout-minutes: 8
         run: |
@@ -150,7 +163,9 @@ jobs:
           app.library.conversations(lambda archive: archive['conversations'][0]['messages'].append(message('user', 'Mensagem anterior')))
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setup = Start-Process "./$env:ANOTAI_SETUP" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$install""" -Wait -PassThru
+          $downloaded = Join-Path 'downloaded-setup' $env:ANOTAI_SETUP
+          if ((Get-FileHash $downloaded).Hash -ne (Get-FileHash $env:ANOTAI_SETUP).Hash) { throw 'O SHA-256 do instalador baixado diverge.' }
+          $setup = Start-Process $downloaded -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$install""" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "O instalador falhou: $($setup.ExitCode)" }
           $exe = Join-Path $install 'AnotAI.exe'
           if ((Get-Item $exe).VersionInfo.ProductVersion -ne $env:ANOTAI_VERSION) { throw 'A instalação não foi atualizada.' }
@@ -168,14 +183,6 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
-      - name: Disponibilizar instalador para download
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ env.ANOTAI_SETUP }}
-          archive: false
-          if-no-files-found: error
-          retention-days: 30
-
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: windows
