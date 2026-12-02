@@ -125,11 +125,13 @@ jobs:
           path: downloaded-setup
       - name: Atualizar uma instalação da release anterior baixada do GitHub
         timeout-minutes: 8
+        env:
+          PYTHONUTF8: '1'
         run: |
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'perfil-upgrade'
           $install = Join-Path $env:LOCALAPPDATA 'Programs/AnotAI'
           $env:ANOTAI_UPGRADE_LIBRARY = Join-Path $env:RUNNER_TEMP 'Biblioteca anterior'
-          New-Item -ItemType Directory -Force $env:LOCALAPPDATA, $env:ANOTAI_UPGRADE_LIBRARY | Out-Null
+          New-Item -ItemType Directory -Force (Split-Path -Parent $install), $env:ANOTAI_UPGRADE_LIBRARY | Out-Null
           @'
           import os, sys, tempfile
           from pathlib import Path
@@ -163,10 +165,14 @@ jobs:
           app.library.conversations(lambda archive: archive['conversations'][0]['messages'].append(message('user', 'Mensagem anterior')))
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $downloaded = Join-Path 'downloaded-setup' $env:ANOTAI_SETUP
+          $downloaded = (Resolve-Path (Join-Path 'downloaded-setup' $env:ANOTAI_SETUP)).Path
           if ((Get-FileHash $downloaded).Hash -ne (Get-FileHash $env:ANOTAI_SETUP).Hash) { throw 'O SHA-256 do instalador baixado diverge.' }
-          $setup = Start-Process $downloaded -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$install""" -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { throw "O instalador falhou: $($setup.ExitCode)" }
+          $log = Join-Path $env:RUNNER_TEMP 'upgrade-setup.log'
+          $setup = Start-Process $downloaded -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$install"" /LOG=""$log""" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) {
+            Get-Content $log -Tail 35 -ErrorAction SilentlyContinue
+            throw "O instalador falhou: $($setup.ExitCode)"
+          }
           $exe = Join-Path $install 'AnotAI.exe'
           if ((Get-Item $exe).VersionInfo.ProductVersion -ne $env:ANOTAI_VERSION) { throw 'A instalação não foi atualizada.' }
           $probe = Join-Path $env:RUNNER_TEMP 'upgrade.json'
