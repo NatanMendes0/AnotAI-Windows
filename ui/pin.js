@@ -3,7 +3,7 @@
 window.addEventListener("pywebviewready", async () => {
   const $ = id => document.getElementById(id), notes = $("quick");
   const notesMode = location.hash === "#notes";
-  let key, saved = "", edits = Promise.resolve(), dirty = 0, lastRead = 0, closing = false;
+  let key, saved = "", edits = Promise.resolve(), dirty = 0, lastRead = 0, closing = false, unsaved = false;
   renderIcons();
 
   if (notesMode) {
@@ -33,11 +33,11 @@ window.addEventListener("pywebviewready", async () => {
         if (Date.now() - lastRead >= 550) {
           lastRead = Date.now();
           const entry = await api("get", {id: key});
-          if (!dirty && (notes.disabled || notes.value === saved)) {
+          if (!closing && !dirty && !unsaved) {
             saved = entry.notesMD || "";
             notes.value = saved;
           }
-          if (notes.disabled) {
+          if (!closing && notes.disabled) {
             notes.disabled = false;
             notes.focus();
           }
@@ -66,8 +66,13 @@ window.addEventListener("pywebviewready", async () => {
       const value = notes.value, id = key;
       if (!id) return;
       dirty++;
+      unsaved = true;
       edits = edits.catch(error).then(async () => {
-        try { await api("edit", {id, field: "notesMD", value}); saved = value; }
+        try {
+          await api("edit", {id, field: "notesMD", value});
+          saved = value;
+          unsaved = notes.value !== saved;
+        }
         finally { dirty--; }
       });
       edits.catch(error);
@@ -75,8 +80,17 @@ window.addEventListener("pywebviewready", async () => {
     window.closeQuickNotes = async () => {
       if (closing) return;
       closing = true;
-      try { await edits; } catch (failure) { error(failure); }
-      await api("pinNotes", {open: false}).catch(error);
+      notes.disabled = true;
+      try {
+        await edits.catch(error);
+        if (key && unsaved) await api("edit", {id: key, field: "notesMD", value: notes.value});
+        await api("pinNotes", {open: false});
+      } catch (failure) {
+        error(failure);
+        closing = false;
+        notes.disabled = false;
+        await api("pinNotesSaveFailed").catch(error);
+      }
     };
     $("close-quick").onclick = () => window.closeQuickNotes();
     $("open").onclick = () => edits.catch(error).then(() => api("show")).catch(error);

@@ -22,6 +22,8 @@ MODELS = {
 PROVIDERS = ("groq", "gemini", "anthropic", "openai", "ollama")
 STT = ("local", "groq", "openai", "openrouter")
 KEY_NAMES = (*PROVIDERS[:-1], "stt_groq", "stt_openai", "stt_openrouter")
+LAST_FIVE_MINUTES = {"id": "last-five-minutes", "title": "O que aconteceu nos últimos 5 min?",
+                     "prompt": "O que aconteceu nos últimos 5 min?"}
 DEFAULTS = {
     "theme": "light", "zoom": 100, "systemAudio": True, "floating": True,
     "autoEnhance": True, "micDevice": None, "systemDevice": None, "echoCancellation": True,
@@ -35,6 +37,14 @@ DEFAULTS = {
     "showConsent": True, "consent": "Esta reunião está sendo gravada pelo AnotAI.",
     "mcpEnabled": True, "mcpPort": 4041, "mcpRequireAuth": False, "mcpRemote": False,
     "setupComplete": False, "collapsedCategories": "", "pinPosition": "",
+    "quickPrompts": [
+        LAST_FIVE_MINUTES,
+        {"id": "action-plan", "title": "Plano de ação",
+         "prompt": "Quais são as próximas ações, responsáveis e prazos combinados?"},
+        {"id": "follow-up-email", "title": "E-mail de follow-up",
+         "prompt": "Escreva um e-mail de acompanhamento desta reunião."},
+        {"id": "decisions", "title": "Decisões", "prompt": "Quais decisões foram tomadas nesta reunião?"},
+    ],
 }
 
 
@@ -98,6 +108,7 @@ class Settings:
     def snapshot(self):
         with self.lock:
             data = {key: self.raw.get(key, val) for key, val in DEFAULTS.items()}
+            data["quickPrompts"] = deepcopy(data["quickPrompts"])
             # Retain any upload interval explicitly selected before the two controls were split.
             if "cloudInterval" not in self.raw and "interval" in self.raw and data["engine"] != "local":
                 data["cloudInterval"] = self.raw["interval"]
@@ -120,6 +131,19 @@ class Settings:
                             ("mcpPort", 1024, 65535)):
             if key in patch and not lo <= patch[key] <= hi:
                 raise ValueError(f"{key} precisa estar entre {lo} e {hi}.")
+        if "quickPrompts" in patch:
+            prompts = []
+            ids = set()
+            for row in patch["quickPrompts"]:
+                fields = ("id", "title", "prompt")
+                if not isinstance(row, dict) or any(not isinstance(row.get(k), str) or not row[k].strip() for k in fields):
+                    raise ValueError("Cada prompt rápido precisa de nome e pergunta.")
+                prompt = {k: row[k].strip() for k in fields}
+                if prompt["id"] in ids:
+                    raise ValueError("Os prompts rápidos precisam ter identificadores únicos.")
+                ids.add(prompt["id"])
+                prompts.append(prompt)
+            patch = {**patch, "quickPrompts": prompts}
         with self.lock:
             raw = {**self.raw, **patch}
             new_keys = deepcopy(self.keys)

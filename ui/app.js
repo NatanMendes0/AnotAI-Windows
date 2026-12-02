@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const state = {data:null, page:"home", id:null, doc:null, note:"notes", side:"transcript",
   section:"Geral", folded:new Set(), archive:null, busy:new Set(), pendingAsk:new Map(), revision:-1, inspector:true,
-  recording:null, finalizing:null, openWidth:null, dismissNotice:"", lastChatId:null, update:null};
+  recording:null, finalizing:null, openWidth:null, dismissNotice:"", lastChatId:null, update:null, liveStatus:null};
 const drafts = new Map();
 let writes = Promise.resolve(), refreshSerial = 0, searchTimer, toastTimer, repeatPoll;
 const fmt = n => {
@@ -51,6 +51,7 @@ function theme() {
   const {theme,zoom}=state.data.settings;
   document.documentElement.dataset.theme=theme==="auto" ? (matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light") : theme;
   document.documentElement.style.setProperty("--scale",zoom/100);
+  $("brand").querySelector("img").sizes=`${28 * zoom / 100}px`;
   setIcon($("theme-toggle"),document.documentElement.dataset.theme==="dark"?"sun":"moon");
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(state.data) theme();});
@@ -182,11 +183,17 @@ async function categoryEdit(c){
   const name=await enter(c?"Renomear categoria":"Nova categoria","Nome",c?.name || "");
   if(name?.trim()){await api("category",{id:c?.id,name});await refresh();if(state.page==="meeting")await loadMeeting();}
 }
-async function record(category=null,systemAudio=null){
+async function record(category=null,systemAudio=null,id=null){
   if(state.busy.has("iniciar"))return;
   state.busy.add("iniciar");
-  try{await flush();const id=await api("record",{category,systemAudio});await refresh();await openMeeting(id);}
-  finally{state.busy.delete("iniciar");}
+  updateRecordingActions();
+  try{
+    await flush();
+    const recorded=await api(id?"resumeRecording":"record",{id,category,systemAudio});
+    await refresh();
+    if(state.page==="meeting" && state.id===recorded)await loadMeeting();
+    else await openMeeting(recorded);
+  }finally{state.busy.delete("iniciar");updateRecordingActions();}
 }
 async function openMeeting(id){
   await flush();state.id=id;state.doc=null;state.note="notes";state.side="transcript";page("meeting");await loadMeeting();
@@ -217,11 +224,14 @@ async function loadMeeting(){
   if(stick)seg.scrollTop=seg.scrollHeight;
   renderMeetingChat(doc);
   updateComposers();
+  updateRecordingActions();
   showTabs();if(state.note==="prompt")await loadPrompt();
 }
 function renderSummary(doc,animate=false){
   const box=$("summary");
-  const summarizing=state.busy.has("summarize:"+doc.id) || (state.finalizing===doc.id && Boolean(state.data?.settings?.autoEnhance) && hasAI());
+  const summarizing=state.busy.has("summarize:"+doc.id) ||
+    (state.finalizing===doc.id && !doc.enhancedMD && state.data?.settings?.autoEnhance && hasAI());
+  $("summary-actions").hidden=summarizing || !doc.enhancedMD;
   const summaryState=JSON.stringify([doc.id,summarizing,doc.enhancedMD||""]);
   if(box.dataset.summaryState===summaryState)return;
   box.dataset.summaryState=summaryState;
@@ -238,7 +248,7 @@ function renderSummary(doc,animate=false){
     box.classList.remove("summary-reveal");
     const emptyBox=el("div",null,"summary-empty");
     emptyBox.append(el("p","Nenhum resumo por IA ainda.","pane-empty"),
-      action("Aprimorar com IA",()=>meetingJob("summarize","summarize",{},()=>{state.note="summary";}),"primary summary-cta","sparkles"));
+      action("Aprimorar com IA",()=>meetingJob("summarize","summarize",{},()=>{state.note="summary";}),"primary main-action","sparkles"));
     box.replaceChildren(emptyBox);
   }
 }
@@ -328,15 +338,26 @@ async function meetingJob(name,btn,args={},after){
     if(state.page==="meeting"&&state.id===id)await loadMeeting();
   }
 }
+function updateRecordingActions(){
+  const s=state.liveStatus || {}, id=state.id;
+  const transcribing=Boolean(s.jobs?.includes("transcrição:"+id) || state.busy.has("retranscribe:"+id));
+  $("resume-recording").disabled=Boolean(!state.doc || state.doc.id!==id || s.meeting || transcribing ||
+    state.busy.has("iniciar") || state.data?.libraryProblem);
+  $("resume-recording").hidden=Boolean(id && s.meeting===id);
+  $("retranscribe").disabled=Boolean(s.meeting===id || transcribing || state.data?.libraryProblem);
+}
 function status(s){
+  state.liveStatus=s;
   const recording=Boolean(s.meeting),live=recording&&!s.finalizing;
   const finalizingId=s.finalizing?s.meeting:null, enteredFinalizing=Boolean(finalizingId && state.finalizing!==finalizingId);
+  const leftFinalizing=Boolean(state.finalizing && !finalizingId);
   state.finalizing=finalizingId;
   if(state.recording!==(s.meeting||null)){state.recording=s.meeting||null;sidebar();}
   if(enteredFinalizing && state.page==="meeting" && state.id===finalizingId){
     state.note="summary";showTabs();
     if(state.doc?.id===finalizingId)renderSummary(state.doc,false);
   }
+  if(leftFinalizing && state.doc?.id===state.id)renderSummary(state.doc,false);
   $("record-bar").hidden=!recording;$("record").disabled=Boolean(s.finalizing || state.data.libraryProblem);$("record-menu").hidden=recording;
   $("record-menu").disabled=Boolean(state.data.libraryProblem);
   $("record").classList.toggle("is-recording",recording);
@@ -356,7 +377,7 @@ function status(s){
     $("pause").querySelector("span").textContent=pause;setIcon($("pause"),s.paused?"resume":"pause");
   }
   $("pause").disabled=$("stop").disabled=!live;
-  $("retranscribe").disabled=live||state.busy.has("retranscribe:"+state.id);
+  updateRecordingActions();
   $("record-processing").textContent=s.pending?"Transcrevendo ("+s.pending+")":"";
   $("record-consent").hidden=!(recording&&s.captureNotice);
   $("record-consent").querySelector("span").textContent=s.captureNotice||"";
@@ -454,6 +475,9 @@ function updateComposers(){
   const replying=state.busy.has("assistant:"+conversation?.id) || conversation?.awaitingResponse;
   $("question").disabled=!configured;
   $("ask-send").disabled=!configured || !$("question").value.trim() || state.busy.has("ask:"+state.id);
+  for(const button of $("ask-options").querySelectorAll("[data-quick-prompt]")){
+    button.disabled=state.busy.has("ask:"+state.id);
+  }
   $("assistant-input").disabled=!configured || !conversation;
   const send=$("assistant-send");
   send.disabled=!replying && (!configured || !conversation || !$("assistant-input").value.trim());
@@ -465,18 +489,53 @@ function updateComposers(){
 }
 
 function renderAskOptions(){
-  const options=$("ask-options");
-  if(!hasAI()){
-    options.replaceChildren(action("Configurar IA…",()=>showSettings("Modelos de IA"),"link"));
-    return;
+  const options=$("ask-options"), configured=hasAI(), prompts=state.data.settings.quickPrompts;
+  const fingerprint=JSON.stringify([configured,prompts]);
+  if(options.dataset.prompts===fingerprint)return;
+  options.dataset.prompts=fingerprint;
+  const buttons=[];
+  if(configured && prompts.length){
+    const list=el("div",null,"quick-prompt-list");
+    for(const prompt of prompts){
+      const button=action(prompt.title,()=>sendMeetingQuestion(prompt));
+      button.dataset.quickPrompt=prompt.id;
+      list.append(button);
+    }
+    buttons.push(list);
+  }else if(!configured){
+    buttons.push(action("Configurar IA…",()=>showSettings("Modelos de IA"),"link"));
   }
-  options.replaceChildren(...[
-    ["Plano de ação","Quais são as próximas ações, responsáveis e prazos combinados?"],
-    ["E-mail de follow-up","Escreva um e-mail de acompanhamento desta reunião."],
-    ["Decisões","Quais decisões foram tomadas nesta reunião?"]
-  ].map(([label,text])=>action(label,()=>{
-    const field=$("question");field.value=text;field.dispatchEvent(new Event("input"));field.focus();
-  })));
+  buttons.push(action("Editar prompts rápidos",()=>showSettings("Prompts rápidos"),"link","settings"));
+  options.replaceChildren(...buttons);
+}
+
+async function sendMeetingQuestion(shortcut=null){
+  const id=state.id, field=$("question"), text=shortcut?.prompt || field.value.trim(), busy="ask:"+id;
+  if(!text||!hasAI()||!id||state.busy.has(busy))return;
+  if(!shortcut){
+    clearDraft("edit:"+id+":chatDraft");
+    field.value="";
+  }
+  state.pendingAsk.set(id,{text,date:new Date().toISOString()});
+  state.busy.add(busy);
+  updateComposers();
+  if(state.doc?.id===id)renderMeetingChat(state.doc);
+  try{
+    await flush();
+    await api("ask",{id,text,quickPrompt:shortcut?.id});
+    await refresh();
+  }catch(error){
+    if(!shortcut && state.id===id && !field.value.trim()){
+      field.value=text;
+      field.dispatchEvent(new Event("input"));
+    }
+    throw error;
+  }finally{
+    state.pendingAsk.delete(id);
+    state.busy.delete(busy);
+    if(state.page==="meeting" && state.id===id)await loadMeeting();
+    else updateComposers();
+  }
 }
 
 async function sendAssistant(retry=false){
@@ -637,18 +696,22 @@ async function init(){
   });
   $("side-tabs").onclick=e=>{if(e.target.dataset.tab){state.side=e.target.dataset.tab;showTabs();}};
   click("toggle-inspector",()=>{state.inspector=!state.inspector;showTabs();});
-  click("copy-prompt",()=>copyText($("prompt").textContent));
+  click("copy-summary",()=>copyText(state.doc.enhancedMD));
+  click("copy-prompt",async()=>{
+    const id=state.id;
+    await flush();await copyText(await api("prompt",{id}));
+  });
   click("pause",async()=>status(await api("pause")));click("stop",stopRecording);
   click("dismiss-notice",()=>{state.dismissNotice=$("record-notice-text").textContent;$("record-notice").hidden=true;});
   click("summarize",()=>meetingJob("summarize","summarize",{},()=>{state.note="summary";}));
+  click("resume-recording",()=>record(null,null,state.id));
   click("retranscribe",()=>meetingJob("retranscribe","retranscribe"));
-  click("export",()=>menu("Exportar",[
-    ["Copiar Markdown para Obsidian",async()=>{await flush();await copyText(await api("markdown",{id:state.id}));}],
-    ["Copiar com transcrição",async()=>{await flush();await copyText(await api("markdown",{id:state.id,transcript:true}));}],
-    ["Salvar arquivo .md…",async()=>{await flush();await api("export",{id:state.id,part:"obsidian"});}]
-  ]));
+  click("export",async()=>{
+    const id=state.id;
+    await flush();
+    if(await api("export",{id}))toast("Reunião exportada.");
+  });
   click("more",()=>menu("Ações da reunião",[
-    ["Retranscrever do áudio",()=>meetingJob("retranscribe","retranscribe")],
     ["Abrir pasta no Explorador",()=>api("open",{id:state.id})],
     ["Excluir reunião",async()=>{if(confirm("Excluir “"+state.doc.title+"” e mover para a Lixeira?")){
       await flush();await api("delete",{id:state.id});state.id=state.doc=null;page("home");await refresh();
@@ -660,29 +723,7 @@ async function init(){
   click("update-dismiss",()=>{$("update-banner").hidden=true;});
   $("ask-form").onsubmit=e=>{
     e.preventDefault();
-    const text=$("question").value.trim(),id=state.id;
-    run(async()=>{
-      if(!text||!hasAI()||!id||state.busy.has("ask:"+id))return;
-      clearDraft("edit:"+id+":chatDraft");
-      $("question").value="";
-      state.pendingAsk.set(id,{text,date:new Date().toISOString()});
-      state.busy.add("ask:"+id);
-      updateComposers();
-      if(state.doc?.id===id) renderMeetingChat(state.doc);
-      try{
-        await flush();
-        await api("ask",{id,text});
-        await refresh();
-      }catch(err){
-        if(state.id===id && !$("question").value.trim()) $("question").value=text;
-        throw err;
-      }finally{
-        state.pendingAsk.delete(id);
-        state.busy.delete("ask:"+id);
-        if(state.page==="meeting" && state.id===id) await loadMeeting();
-        else updateComposers();
-      }
-    });
+    run(sendMeetingQuestion);
   };
   $("assistant-form").onsubmit=e=>{e.preventDefault();run(sendAssistant);};
   for(const id of ["question","assistant-input"]){
@@ -705,7 +746,6 @@ async function init(){
     stop:()=>run(stopRecording),settings:()=>run(showSettings)};
   await refresh();
   setupDivider();
-  if(state.data.meetings.length)await openMeeting(state.data.meetings[0].id);
   if(!state.data.settings.setupComplete && !state.data.meetings.length && !state.data.libraryProblem)await showLibrarySetup();
   window.anotaiReady=true;repeatPoll=setTimeout(poll,700);
   if(state.data.updateCheck)api("checkUpdate").then(tag=>{state.update=tag;renderUpdateBanner();}).catch(()=>{});

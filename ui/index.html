@@ -13,9 +13,11 @@
 <body>
 <div id="shell">
   <aside class="sidebar panel">
-    <button id="brand" class="brand" aria-label="anotAI — Tela inicial"><img src="anotai.png" alt="">anotAI</button>
+    <button id="brand" class="brand" aria-label="anotAI — Tela inicial"><img src="anotai.png"
+      srcset="anotai-28.png 28w, anotai-56.png 56w, anotai-84.png 84w, anotai-112.png 112w, anotai.png 192w"
+      sizes="28px" alt="">anotAI</button>
     <div class="side-actions">
-      <button id="record" class="primary" data-icon="plus"><span>Nova reunião</span></button>
+      <button id="record" class="primary main-action" data-icon="plus"><span>Nova reunião</span></button>
       <button id="record-menu" class="icon subtle" data-icon="more" title="Opções de nova reunião" aria-label="Opções de nova reunião"></button>
     </div>
     <label class="search-box" data-icon="search"><input id="search" type="search" aria-label="Buscar reuniões" placeholder="Buscar reuniões…"></label>
@@ -46,7 +48,7 @@
           <div class="source-meter" data-icon="sound"><span>Computador</span><span id="system-level" class="meter-bars" aria-label="Nível do áudio do computador"></span></div>
         </div>
         <span id="record-processing" class="record-processing" role="status"></span>
-        <button id="pause" data-icon="pause"><span>Pausar</span></button><button id="stop" class="stop-action" data-icon="stop">Parar</button>
+        <button id="pause" class="main-action" data-icon="pause"><span>Pausar</span></button><button id="stop" class="stop-action main-action" data-icon="stop">Parar</button>
       </div>
       <p id="record-consent" class="record-consent" data-icon="info" hidden><span></span></p>
     </section>
@@ -79,7 +81,8 @@
           <label>Categoria<select id="category"></select></label>
           <label>Template do Resumo<select id="template"></select></label>
           <div class="actions">
-            <button id="summarize" class="primary" data-icon="sparkles"><span>Aprimorar com IA</span></button>
+            <button id="resume-recording" class="main-action" data-icon="resume" disabled>Retomar gravação</button>
+            <button id="summarize" class="primary main-action" data-icon="sparkles"><span>Aprimorar com IA</span></button>
             <button id="toggle-inspector" class="icon inspector-toggle" data-icon="inspector" aria-label="Recolher painel lateral" title="Recolher painel lateral"></button>
             <button id="more" class="icon subtle" data-icon="more" aria-label="Ações da reunião" title="Ações da reunião"></button>
           </div>
@@ -91,19 +94,28 @@
             <div class="tabs" id="note-tabs" aria-label="Conteúdo da reunião">
               <button data-tab="notes">Notas</button><button data-tab="summary">Resumo por IA</button><button data-tab="prompt">Prompt para Resumo por IA</button>
             </div>
-            <button id="export" data-icon="export">Exportar</button>
+            <button id="export" class="main-action" data-icon="export">Exportar</button>
           </div>
           <textarea id="notes" aria-label="Notas da reunião" placeholder="Anotações rápidas…"></textarea>
-          <div id="summary-pane" class="scroll" hidden><article id="summary" class="reading"></article></div>
+          <div id="summary-pane" class="scroll" hidden>
+            <div id="summary-actions" class="copy-actions" hidden>
+              <p>Copie o resumo em Markdown para usar em outro aplicativo.</p>
+              <button id="copy-summary" class="primary main-action" data-icon="copy">Copiar resumo</button>
+            </div>
+            <article id="summary" class="reading"></article>
+          </div>
           <div id="prompt-pane" class="scroll" hidden>
-            <div class="prompt-content"><p>Copie as instruções do Resumo por IA, as anotações e a transcrição disponível. Depois, cole o texto na IA de sua preferência.</p>
-              <button id="copy-prompt" class="primary" data-icon="copy">Copiar prompt e transcrição</button><pre id="prompt"></pre></div>
+            <div class="copy-actions">
+              <p>Copie as instruções, as anotações e a transcrição disponível para usar na IA de sua preferência.</p>
+              <button id="copy-prompt" class="primary main-action" data-icon="copy">Prompt para resumir com IA externa</button>
+            </div>
+            <div class="prompt-content"><pre id="prompt"></pre></div>
           </div>
         </section>
         <div id="divider" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Largura do painel lateral"></div>
         <section id="inspector" class="panel right-pane">
           <div class="pane-bar inspector-bar">
-            <div id="side-tabs" class="tabs"><button data-tab="transcript">Transcrição</button><button data-tab="chat">Perguntar à IA sobre a reunião atual</button></div>
+            <div id="side-tabs" class="tabs"><button data-tab="chat">Perguntar à IA</button><button data-tab="transcript">Transcrição</button></div>
             <button id="retranscribe" class="icon subtle" data-icon="refresh" title="Retranscrever do áudio" aria-label="Retranscrever do áudio"></button>
           </div>
           <div id="transcript-pane"><div id="segments" class="scroll"></div></div>
@@ -122,7 +134,7 @@
       <header class="assistant-header row">
         <button id="history-toggle" class="icon" data-icon="history" aria-label="Histórico de conversas" title="Histórico de conversas"></button>
         <div class="heading"><h1>Assistente geral</h1><p id="chat-title" class="metadata">Suas reuniões, em uma conversa</p></div>
-        <button id="new-chat" data-icon="compose">Nova conversa</button>
+        <button id="new-chat" class="main-action" data-icon="compose">Nova conversa</button>
       </header>
       <div class="assistant-grid">
         <aside id="history">

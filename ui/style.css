@@ -76,6 +76,7 @@ time { font-variant-numeric: tabular-nums }
 .danger { color: var(--danger) }
 .stop-action { background: var(--stop); color: #fff; border-color: transparent; font-weight: 650 }
 .stop-action:hover { background: var(--stop); opacity: .88 }
+.main-action { min-height: 2.15rem; padding: .42rem .82rem; gap: .45rem; font-size: .96rem; font-weight: 650 }
 .subtle, .link { background: transparent; border-color: transparent }
 .link { color: var(--accent); padding-inline: 0 }
 .icon { min-width: 2.22rem; min-height: 2.22rem; padding: .32rem; font-size: 1.06rem }
@@ -103,9 +104,9 @@ time { font-variant-numeric: tabular-nums }
   border: 0; background: transparent; justify-content: flex-start;
   gap: .54rem; padding: 14px; font-size: 1.24rem; font-weight: 650;
 }
-.brand img { width: 2.15rem; height: 2.15rem; object-fit: contain }
+.brand img { width: calc(28px * var(--scale, 1)); height: auto; aspect-ratio: 1; flex: none }
 .side-actions { display: flex; gap: 6px; margin: 0 11px 10px }
-.side-actions #record { min-height: 32px; flex: 1; justify-content: flex-start; padding: .45rem .82rem }
+.side-actions #record { flex: 1; justify-content: flex-start }
 .side-actions #record.is-recording { color: #fff; background: var(--stop) }
 .search-box {
   display: flex; min-width: 0; align-items: center; gap: .48rem;
@@ -190,8 +191,7 @@ main, #meeting { gap: 12px }
 .toolbar label { display: grid; gap: 3px; color: var(--sub); font-size: .85rem }
 .toolbar select { width: clamp(116px, 11vw, 145px); padding: .26rem .45rem; font-size: .92rem; background: var(--raised); border-color: transparent; color: var(--ink) }
 .toolbar label:nth-child(2) select { width: clamp(145px, 16vw, 190px) }
-.toolbar .actions { margin-left: auto; gap: 7px }
-.toolbar .primary { min-height: 30px; padding-inline: 12px; font-size: .96rem }
+.toolbar .actions { margin-left: auto; gap: 7px; flex-wrap: wrap }
 .inspector-toggle { background: var(--selected); color: var(--accent); border-color: transparent }
 .inspector-toggle[aria-pressed=false] { background: var(--soft); color: var(--ink) }
 #split {
@@ -206,12 +206,12 @@ main, #meeting { gap: 12px }
 .editor-pane, .right-pane { overflow: hidden }
 .pane-bar {
   padding: 7px 12px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  min-height: 44px; background: var(--soft); border-bottom: 1px solid var(--line);
+  min-height: 44px; background: var(--soft); border-bottom: 1px solid var(--line); border-radius: 0;
 }
 .tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 4px }
 .tabs button { border: 0; background: transparent; padding: .38rem .65rem; font-size: .92rem; font-weight: 550 }
 .tabs button.selected { background: var(--selected); color: var(--accent); font-weight: 650 }
-#export { flex-shrink: 0; font-size: .91rem }
+#export { flex-shrink: 0 }
 .inspector-bar { padding-inline: 8px }
 #side-tabs { flex: 1; min-width: 0 }
 #side-tabs button { flex: 0 1 auto; text-align: center; line-height: 1.2; padding-inline: .55rem }
@@ -238,8 +238,9 @@ main, #meeting { gap: 12px }
 .reading td, .reading th { padding: .35rem .5rem; border: 1px solid var(--line); text-align: left }
 .reading th { background: var(--soft) }
 .reading blockquote { border-inline-start: 3px solid var(--line); padding-left: .8rem; margin: .8rem 0; color: var(--sub) }
-.prompt-content { padding: 18px }
-.prompt-content p { margin: 8px 0 12px; color: var(--sub) }
+.copy-actions { display: grid; justify-items: start; gap: .7rem; padding: 14px 16px; border-bottom: 1px solid var(--line); color: var(--sub) }
+.copy-actions button { text-align: left }
+.prompt-content { padding: 14px 16px }
 #prompt { white-space: pre-wrap; padding: 12px; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; line-height: 1.55 }
 #transcript-pane, #chat-pane { flex: 1 }
 #segments { padding: 10px 12px }
@@ -255,7 +256,6 @@ main, #meeting { gap: 12px }
 .summary-loading .chat-thinking { justify-content: center; font-size: .96rem; color: var(--ink) }
 .summary-loading .small { max-width: 340px }
 .summary-reveal { animation: summary-in 280ms cubic-bezier(0.22, 1, 0.36, 1) }
-.summary-cta { padding: .72rem 1.4rem; min-height: 44px; font-size: 1.05rem; border-radius: 10px; gap: .55rem }
 
 .chat-log { display: flex; flex-direction: column; padding: 16px 12px; gap: 16px }
 #messages { justify-content: safe end }
@@ -265,11 +265,13 @@ main, #meeting { gap: 12px }
 .message-label { display: flex; align-items: baseline; gap: .45rem; color: var(--sub); margin-bottom: .45rem; font-size: .84rem }
 .user .message-label { justify-content: flex-end }
 .chat-message.user p { padding: .65rem .84rem; background: var(--selected); border-radius: 9px; white-space: pre-wrap; margin: 0 }
-.chat-composer { background: var(--soft); border-top: 1px solid var(--line); padding: 10px }
+.chat-composer { background: var(--soft); border-top: 1px solid var(--line); border-radius: 0; padding: 10px }
 .compose-line { display: flex; align-items: flex-end; gap: 8px }
 .compose-line textarea { flex: 1; min-height: 32px; max-height: 130px; resize: none; field-sizing: content; font-size: .98rem; padding: .52rem .75rem }
 .compose-line .primary { min-width: 34px; min-height: 34px }
 .chat-options { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px }
+.quick-prompt-list { display: flex; flex: 1 1 12rem; min-width: 0; gap: 5px; overflow-x: auto; padding: 3px }
+.quick-prompt-list button { flex: none; max-width: 19rem; text-align: left }
 .chat-options button, #assistant-config { font-size: .92rem }
 .compose-meta { margin-top: 7px; color: var(--sub); font-size: .81rem }
 .chat-actions { display: flex; gap: 7px; margin-top: 4px; color: var(--sub); font-size: .84rem }
@@ -284,7 +286,7 @@ main, #meeting { gap: 12px }
 .assistant-grid { display: grid; grid-template-columns: minmax(172px, 220px) minmax(0,1fr); flex: 1; min-height: 0; position: relative }
 #history {
   display: flex; flex-direction: column; padding: 12px; gap: 9px; min-height: 0;
-  background: var(--soft); border-right: 1px solid var(--line);
+  background: var(--soft); border-right: 1px solid var(--line); border-radius: 0;
 }
 #history h2 { font-size: 1rem; font-weight: 650 }
 #conversations { min-height: 0; flex: 1; overflow: auto }

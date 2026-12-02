@@ -1,4 +1,5 @@
 import json
+import os
 from http.client import HTTPConnection
 from array import array
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,7 @@ from anotai import ai, assistant, audio, transcription, updater
 from anotai.controller import Controller
 from anotai.library import Library, now, obsidian_markdown, read_json, save_json, uid
 from anotai.mcp import LocalServer, Protocol, TOOLS
-from anotai.settings import Settings
+from anotai.settings import LAST_FIVE_MINUTES, Settings
 
 
 class PortTests(unittest.TestCase):
@@ -174,6 +175,145 @@ class PortTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.app.retranscribe(key)
         self.assertEqual(self.lib.get(key)["transcript"], old)
+
+    def test_resume_keeps_meeting_and_aligns_audio_when_system_capture_changes(self):
+        def pcm(value, seconds):
+            return array("h", [value] * (audio.RATE * seconds)).tobytes()
+
+        class FakeCapture:
+            def __init__(self, folder, cfg, submit):
+                self.folder, self.submit = folder, submit
+                self.tracks = {"me": None, **({"them": None} if cfg["systemAudio"] else {})}
+
+            def start(self):
+                pass
+
+            def status(self):
+                return {"seconds": 1}
+
+            def stop(self):
+                self.error = ""
+                for speaker in self.tracks:
+                    path = self.folder / audio.TRACKS[speaker]
+                    path.write_bytes(transcription.wav_data(pcm(1500 if speaker == "me" else 1600, 1)))
+                    self.submit(path, 0, audio.RATE)
+                return 1
+
+        self.settings.save({"autoEnhance": False})
+        for had_system in (False, True):
+            with self.subTest(had_system=had_system):
+                key = self.lib.create()["id"]
+                folder = self.lib.folder(key)
+                original = {"durationSeconds": 2, "notesMD": "Nota", "enhancedMD": "Resumo",
+                            "chat": [{"role": "user", "text": "Pergunta anterior"}],
+                            "transcript": [{"speaker": "me", "start": 0, "end": 1, "text": "Anterior"}]}
+                self.lib.edit(key, lambda m: m.update(original))
+                (folder / "mic.wav").write_bytes(transcription.wav_data(pcm(1200, 2)))
+                if had_system:
+                    (folder / "system.wav").write_bytes(transcription.wav_data(pcm(1300, 2)))
+                with patch.object(audio, "Capture", FakeCapture), patch.object(transcription, "ready", return_value=True), \
+                        patch.object(transcription, "_local", return_value=[(0, .5, "Retomada")]):
+                    with self.app.job("transcrição:" + key):
+                        with self.assertRaisesRegex(ValueError, "retranscrição"):
+                            self.app.start(meeting_id=key.lower())
+                    self.assertEqual(self.app.start(meeting_id=key, system_audio=not had_system), key)
+                    self.assertEqual(self.app.status()["seconds"], 3)
+                    with self.assertRaisesRegex(ValueError, "em andamento"):
+                        self.app.start(meeting_id=key)
+                    with self.assertRaisesRegex(ValueError, "Finalize"):
+                        self.app.retranscribe(key)
+                    self.app.stop()
+                    self.assertTrue(self.app.finalized.wait(5))
+
+                doc = self.lib.get(key)
+                self.assertEqual(doc["durationSeconds"], 3)
+                for field in ("notesMD", "enhancedMD", "chat"):
+                    self.assertEqual(doc[field], original[field])
+                self.assertEqual(doc["transcript"][0], original["transcript"][0])
+                self.assertTrue(all(s["start"] == 2 and s["end"] == 2.5 for s in doc["transcript"][1:]))
+                self.assertEqual(len(doc["transcript"]), 2 if had_system else 3)
+                for name, expected in (("mic.wav", pcm(1200, 2) + pcm(1500, 1)),
+                                       ("system.wav", pcm(1300, 2) + pcm(0, 1) if had_system
+                                        else pcm(0, 2) + pcm(1600, 1))):
+                    with audio.open_track(folder / name) as saved:
+                        self.assertEqual(saved.getnframes(), 3 * audio.RATE)
+                        self.assertEqual(saved.readframes(3 * audio.RATE), expected)
+                self.assertFalse(list(folder.glob(".retomada-*")))
+
+    def test_resume_start_failure_leaves_saved_material_intact(self):
+        key = self.lib.create("Anterior")["id"]
+        folder = self.lib.folder(key)
+        track = folder / "mic.wav"
+        an_audio = transcription.wav_data(bytes(audio.RATE * 2))
+        track.write_bytes(an_audio)
+        before = (folder / "meeting.json").read_bytes()
+        with patch.object(audio.Capture, "start", side_effect=OSError("Sem microfone")):
+            with self.assertRaisesRegex(OSError, "Sem microfone"):
+                self.app.start(meeting_id=key)
+        self.assertIsNone(self.app.recording)
+        self.assertEqual(track.read_bytes(), an_audio)
+        self.assertEqual((folder / "meeting.json").read_bytes(), before)
+        self.assertFalse(list(folder.glob(".retomada-*")))
+
+    def test_retrying_a_partial_audio_commit_never_appends_twice(self):
+        folder = self.tmp / "audio"
+        session = folder / "session"
+        session.mkdir(parents=True)
+        sample = transcription.wav_data(bytes(audio.RATE * 2))
+        for name in audio.TRACKS.values():
+            (folder / name).write_bytes(sample)
+            (session / name).write_bytes(sample)
+        replace = os.replace
+
+        def interrupted(source, target):
+            if Path(target) == folder / "system.wav":
+                raise PermissionError("Faixa ocupada")
+            replace(source, target)
+
+        with patch.object(audio.os, "replace", side_effect=interrupted):
+            with self.assertRaisesRegex(PermissionError, "Faixa ocupada"):
+                audio.append_recording(folder, session, audio.RATE, 1)
+        self.assertEqual(audio.append_recording(folder, session, audio.RATE, 1), 2)
+        for name in audio.TRACKS.values():
+            with audio.open_track(folder / name) as saved:
+                self.assertEqual(saved.getnframes(), audio.RATE * 2)
+
+    def test_quick_prompts_persist_a_saved_empty_list(self):
+        prompts = self.settings.snapshot()["quickPrompts"]
+        self.assertEqual(prompts[0], LAST_FIVE_MINUTES)
+        new = {"id": "custom", "title": "  Ações  ", "prompt": "Quais ações?"}
+        self.settings.save({"quickPrompts": [new, {**prompts[0], "title": "Trecho recente"}]})
+        loaded = Settings(self.settings.directory).snapshot()["quickPrompts"]
+        self.assertEqual(loaded, [{**new, "title": "Ações"}, {**LAST_FIVE_MINUTES, "title": "Trecho recente"}])
+        self.settings.save({"quickPrompts": []})
+        self.assertEqual(Settings(self.settings.directory).snapshot()["quickPrompts"], [])
+
+    def test_recent_prompt_uses_only_transcript_in_window_and_keeps_draft(self):
+        key = self.lib.create()["id"]
+        self.lib.edit(key, lambda m: m.update(durationSeconds=600, notesMD="Nota privada",
+                      enhancedMD="Resumo antigo", chatDraft="Meu rascunho", transcript=[
+                          {"speaker": "me", "start": 298, "end": 300, "text": "Fora do intervalo"},
+                          {"speaker": "them", "start": 300, "end": 303, "text": "Ação recente"},
+                          {"speaker": "me", "start": 595, "end": 600, "text": "Última decisão"}]))
+        shortcut = LAST_FIVE_MINUTES["id"]
+        with patch.object(ai, "complete", return_value="Relato") as complete:
+            doc = self.app.ask(key, "", shortcut)
+        context = complete.call_args.args[2][0]["text"]
+        self.assertIn("5:00 e 10:00", context)
+        self.assertIn("Ação recente", context)
+        self.assertIn("Última decisão", context)
+        self.assertNotIn("Fora do intervalo", context)
+        self.assertNotIn("Nota privada", context)
+        self.assertNotIn("Resumo antigo", context)
+        self.assertEqual(doc["chatDraft"], "Meu rascunho")
+
+        self.app.recording = key
+        self.app.recording_offset = 600 * audio.RATE
+        self.app.capture = types.SimpleNamespace(elapsed=lambda: 301)
+        with patch.object(ai, "complete") as complete:
+            doc = self.app.ask(key, "", shortcut)
+            complete.assert_not_called()
+        self.assertIn("Ainda não há transcrição disponível entre 10:01 e 15:01", doc["chat"][-1]["text"])
 
     def test_whisper_windows_paths_preserve_accents_spaces_and_unicode(self):
         from subprocess import CompletedProcess
@@ -350,13 +490,16 @@ class PortTests(unittest.TestCase):
                 self.title, self.url, self.kw = title, url, kw
                 self.x, self.y = kw.get("x", 100), kw.get("y", 100)
                 self.width, self.height = kw.get("width", 232), kw.get("height", 44)
-                self.events = SimpleNamespace(closed=Event(), moved=Event())
+                self.events = SimpleNamespace(closed=Event(), closing=Event(), moved=Event(),
+                                              loaded=SimpleNamespace(is_set=lambda: True))
                 self.scripts = []
                 self.destroyed = False
             def get_current_url(self):
                 return self.url
             def run_js(self, script):
                 self.scripts.append(script)
+            def evaluate_js(self, script):
+                return script == "Boolean(window.closeQuickNotes)"
             def destroy(self):
                 self.destroyed = True
                 self.events.closed.fire()
@@ -374,11 +517,15 @@ class PortTests(unittest.TestCase):
         bridge = Bridge(self.app, SimpleNamespace())
         bridge._win = FakeWindow("anotAI", "http://127.0.0.1:9999/index.html", x=50, y=50)
 
-        with patch.dict(sys.modules, {"webview": fake_webview}):
-            bridge._show_pin()
+        with patch.dict(sys.modules, {"webview": fake_webview}), patch.object(bridge, "_app_has_focus") as focus:
+            focus.return_value = True
+            bridge._sync_overlays()
+            self.assertFalse(created)
+            focus.return_value = False
+            bridge._sync_overlays()
             self.assertEqual(len(created), 1)
             self.assertTrue(created[0].url.endswith("/pin.html"))
-            self.assertTrue(created[0].kw.get("focus"))
+            self.assertFalse(created[0].kw.get("focus"))
             self.assertFalse(created[0].kw.get("transparent"))
             self.assertTrue(created[0].kw.get("background_color"))
             self.assertFalse(bridge.call("pinStatus")["value"]["quickNotes"])
@@ -389,16 +536,39 @@ class PortTests(unittest.TestCase):
             # Second toggle requests graceful JS flush/close instead of opening a duplicate window
             self.assertTrue(bridge.call("pinNotes", {"open": True})["ok"])
             self.assertEqual(len(created), 2)
-            self.assertEqual(created[1].scripts, ["window.closeQuickNotes?.()"])
+            self.assertEqual(created[1].scripts, ["window.closeQuickNotes()"])
             self.assertTrue(bridge.call("pinNotes", {"open": False})["ok"])
             self.assertTrue(created[1].destroyed)
             self.assertFalse(bridge.call("pinStatus")["value"]["quickNotes"])
-            # Closing the pin also closes an open quick-notes window
             self.assertTrue(bridge.call("pinNotes", {"open": True})["ok"])
             self.assertEqual(len(created), 3)
-            bridge._close_pin()
+            focus.return_value = True
+            bridge._sync_overlays()
             self.assertTrue(created[0].destroyed)
+            self.assertFalse(created[2].destroyed)
+            self.assertEqual(created[2].scripts, ["window.closeQuickNotes()"])
+            self.assertTrue(bridge.call("pinNotes", {"open": False})["ok"])
             self.assertTrue(created[2].destroyed)
+            focus.return_value = False
+            bridge._sync_overlays()
+            self.assertEqual(len(created), 4)
+
+    def test_export_dialog_saves_complete_markdown(self):
+        from anotai.desktop import Bridge
+
+        doc = self.lib.create("Decisão: reunião")
+        self.lib.edit(doc["id"], lambda m: m.update(notesMD="Anotação", enhancedMD="## Resumo",
+                      transcript=[{"speaker": "me", "start": 1, "end": 2, "text": "Texto da transcrição"}]))
+        output = self.tmp / "exportada"
+        dialog = MagicMock(return_value=(str(output),))
+        bridge = Bridge(self.app, None)
+        bridge._win = types.SimpleNamespace(create_file_dialog=dialog)
+        with patch.dict(sys.modules, {"webview": types.SimpleNamespace(SAVE_DIALOG="save")}):
+            self.assertEqual(bridge.call("export", {"id": doc["id"]}), {"ok": True, "value": True})
+        dialog.assert_called_once_with("save", save_filename="Decisão reunião.md", file_types=("Markdown (*.md)",))
+        markdown = output.with_suffix(".md").read_text(encoding="utf-8")
+        for expected in ("## Resumo", "Anotação", "Texto da transcrição"):
+            self.assertIn(expected, markdown)
 
     def test_ui_equalizer_is_fixed_and_meeting_chat_title_matches(self):
         import shutil
@@ -406,7 +576,7 @@ class PortTests(unittest.TestCase):
 
         ui_dir = Path(__file__).resolve().parents[1] / "ui"
         html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        self.assertIn("Perguntar à IA sobre a reunião atual", html)
+        self.assertLess(html.index('data-tab="chat">Perguntar à IA'), html.index('data-tab="transcript">Transcrição'))
 
         node = shutil.which("node")
         if not node:

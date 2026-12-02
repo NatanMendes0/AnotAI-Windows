@@ -9,13 +9,12 @@ import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.parse import quote
 
 import requests
 
 from . import REPOSITORY, VERSION, ai, audio, transcription, updater
-from .library import atomic_write, obsidian_markdown, save_json, transcript_text
+from .library import atomic_write, obsidian_markdown, save_json
 from .mcp import LocalServer
 from .settings import KEY_NAMES
 
@@ -34,6 +33,8 @@ class Bridge:
         self._pin_lock = threading.RLock()
         self._dismissed_pin = None
         self._pin_move = None
+        self._notes_close_requested = False
+        self._overlays_stop = threading.Event()
         self._tray = None
         self._tray_state = None
         self._settings_window = None
@@ -59,10 +60,6 @@ class Bridge:
             return data
         if name == "status":
             status = app.status()
-            if status["meeting"] and not status["finalizing"] and app.settings.snapshot()["floating"]:
-                self._show_pin()
-            elif self._pin:
-                self._close_pin()
             tray_state = bool(status["meeting"]), bool(status.get("paused")), status["finalizing"]
             if self._tray and self._tray_state != tray_state:
                 self._tray_state = tray_state
@@ -78,6 +75,10 @@ class Bridge:
             else:
                 self._close_quick_notes()
             return None
+        if name == "pinNotesSaveFailed":
+            with self._pin_lock:
+                self._notes_close_requested = False
+            return None
         if name == "get":
             return lib.get(key)
         if name == "new":
@@ -89,6 +90,10 @@ class Bridge:
             return lib.seed_welcome()
         if name == "record":
             return app.start(p.get("category"), system_audio=p.get("systemAudio"))
+        if name == "resumeRecording":
+            if not key:
+                raise ValueError("Selecione a reunião para retomar.")
+            return app.start(system_audio=p.get("systemAudio"), meeting_id=key)
         if name == "pause":
             return app.toggle_pause()
         if name == "stop":
@@ -110,7 +115,7 @@ class Bridge:
         if name == "retranscribe":
             return app.retranscribe(key)
         if name == "ask":
-            return app.ask(key, p["text"])
+            return app.ask(key, p.get("text", ""), p.get("quickPrompt"))
         if name == "conversation":
             return app.conversation(p["action"], key, p.get("text", ""))
         if name == "assistant":
@@ -232,16 +237,14 @@ class Bridge:
                     path = root / "AnotAI"
                 return app.import_library(path) if mode == "import" else app.change_library(path, copy=mode == "copy")
             doc = lib.get(key)
-            parts = {"notes": doc["notesMD"], "summary": doc["enhancedMD"], "transcript": transcript_text(doc)}
-            if p["part"] == "obsidian":
-                content = obsidian_markdown(doc, include_transcript=True)
-            else:
-                content = parts.get(p["part"]) if p["part"] in parts else "\n\n".join(v for v in parts.values() if v)
-            dest = self._win.create_file_dialog(webview.SAVE_DIALOG, save_filename="reuniao.md",
+            title = "".join(c for c in doc["title"] if c.isalnum() or c in " -_").strip()[:100]
+            dest = self._win.create_file_dialog(webview.SAVE_DIALOG, save_filename=f"{title or 'Reunião'}.md",
                                                 file_types=("Markdown (*.md)",))
             if dest:
                 path = Path(dest if isinstance(dest, str) else dest[0])
-                atomic_write(path, (content or "").encode())
+                if path.suffix.lower() != ".md":
+                    path = path.with_name(path.name + ".md")
+                atomic_write(path, obsidian_markdown(lib.get(key), include_transcript=True).encode())
             return bool(dest)
         if name == "checkUpdate":
             res = requests.get(updater.API_BASE + "/releases/latest", timeout=(5, 15))
@@ -271,6 +274,11 @@ class Bridge:
                 raise ValueError("Finalize a gravação e aguarde as operações em andamento antes de sair.")
             if name == "restart" and self._update is None:
                 raise ValueError("Baixe a atualização primeiro.")
+            notes = self._quick_notes
+            if notes:
+                self._request_quick_notes_close()
+                if not notes.events.closed.wait(5):
+                    raise ValueError("Conclua o salvamento das anotações rápidas antes de sair.")
             self._restart = name == "restart"
             self._closing = True
             if app.capture:
@@ -329,11 +337,49 @@ class Bridge:
         except (AttributeError, OSError):
             return 1
 
+    def _app_has_focus(self):
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        foreground = user32.GetForegroundWindow()
+        if not foreground:
+            return False
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(wintypes.HWND(foreground), ctypes.byref(pid))
+        if pid.value != os.getpid():
+            return False
+        for overlay in (self._pin, self._quick_notes):
+            native = getattr(overlay, "native", None)
+            if native and native.IsHandleCreated and foreground == native.Handle.ToInt64():
+                return False
+        return True
+
+    def _sync_overlays(self):
+        capture = self._app.capture
+        with self._pin_lock:
+            focused = self._app_has_focus() if capture else False
+        if (capture and self._dismissed_pin is not capture and self._app.settings.snapshot()["floating"]
+                and not focused and not self._closing):
+            self._show_pin()
+        elif self._pin or self._quick_notes:
+            self._close_pin()
+
+    def watch_overlays(self):
+        if not self._win.events.shown.wait(30):
+            return
+        while not self._overlays_stop.wait(.15):
+            try:
+                self._sync_overlays()
+            except Exception:
+                logging.getLogger(__name__).exception("Falha ao atualizar o controle flutuante")
+
     def _show_pin(self):
         import webview
         with self._pin_lock:
-            key = self._app.recording
-            if self._pin or not key or self._dismissed_pin == key:
+            capture = self._app.capture
+            if self._pin or not capture or self._dismissed_pin is capture:
                 return
             scale = self._dpi_scale()
             width, height = 268, 44
@@ -352,15 +398,23 @@ class Bridge:
             url = self._win.get_current_url().rsplit("/", 1)[0] + "/pin.html"
             self._pin = webview.create_window("Controle de gravação — anotAI", url, js_api=self,
                                               width=width, height=height, x=round(x / scale), y=round(y / scale),
-                                              resizable=False, frameless=True, easy_drag=False, focus=True,
+                                              resizable=False, frameless=True, easy_drag=False, focus=False,
                                               on_top=True, background_color=bg)
             pin = self._pin
             def closed():
                 with self._pin_lock:
                     if self._pin is pin:
                         self._pin = None
-                        self._dismissed_pin = key
+                        self._dismissed_pin = capture
             pin.events.closed += closed
+
+            if sys.platform == "win32" and getattr(pin, "native", None):
+                import ctypes
+                # Show passively, then allow the WebView to take focus on a click.
+                user32 = ctypes.windll.user32
+                handle = ctypes.c_void_p(pin.native.Handle.ToInt64())
+                pin.focus = True
+                user32.SetWindowLongW(handle, -20, user32.GetWindowLongW(handle, -20) & ~0x08000000)
 
             def moved(x, y):
                 with self._pin_lock:
@@ -396,12 +450,36 @@ class Bridge:
                         if self._quick_notes is window:
                             self._quick_notes = None
                 window.events.closed += closed
+
+                def closing():
+                    if self._quick_notes is window:
+                        threading.Thread(target=self._request_quick_notes_close, daemon=True).start()
+                        return False
+                    return True
+                window.events.closing += closing
                 return
-        current.run_js("window.closeQuickNotes?.()")
+        self._request_quick_notes_close()
+
+    def _request_quick_notes_close(self):
+        with self._pin_lock:
+            notes = self._quick_notes
+            if not notes or self._notes_close_requested:
+                return
+            self._notes_close_requested = True
+        try:
+            if notes.events.loaded.is_set() and notes.evaluate_js("Boolean(window.closeQuickNotes)"):
+                notes.run_js("window.closeQuickNotes()")
+            else:
+                self._close_quick_notes()
+        except Exception:
+            with self._pin_lock:
+                self._notes_close_requested = False
+            raise
 
     def _close_quick_notes(self):
         with self._pin_lock:
             notes, self._quick_notes = self._quick_notes, None
+            self._notes_close_requested = False
         if notes:
             notes.destroy()
 
@@ -420,7 +498,7 @@ class Bridge:
 
         def show_pin(*_):
             self._dismissed_pin = None
-            self._show_pin()
+            self._sync_overlays()
 
         live = lambda _: app.capture is not None
         idle = lambda _: app.recording is None
@@ -431,7 +509,8 @@ class Bridge:
             pystray.MenuItem(lambda _: "Retomar gravação" if app.status().get("paused") else "Pausar gravação",
                              lambda *_: invoke("window.anotAIControl.pause()"), visible=live),
             pystray.MenuItem("Parar gravação", lambda *_: invoke("window.anotAIControl.stop()"), visible=live),
-            pystray.MenuItem("Mostrar controle flutuante", show_pin, visible=live),
+            pystray.MenuItem("Mostrar controle flutuante", show_pin,
+                             visible=lambda _: live(_) and app.settings.snapshot()["floating"]),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Configurações…", lambda *_: invoke("window.anotAIControl.settings()", show=True)),
             pystray.MenuItem("Encerrar anotAI", lambda *_: invoke("window.requestQuit()", show=True)),
@@ -440,14 +519,20 @@ class Bridge:
         self._tray.run_detached()
 
     def _close_pin(self):
-        self._close_quick_notes()
+        self._request_quick_notes_close()
         with self._pin_lock:
             win, self._pin = self._pin, None
         if win:
             win.destroy()
 
 
-def run(app, smoke_path=None, trial=""):
+def run(app, smoke_path=None, trial="", verify_upgrade=False):
+    if sys.platform == "win32":
+        import ctypes
+        try:
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except AttributeError:
+            pass
     import webview
     server = LocalServer(app)
     cfg = app.settings.snapshot()
@@ -505,6 +590,8 @@ def run(app, smoke_path=None, trial=""):
                 time.sleep(.15)
             else:
                 raise RuntimeError("WebView2 não iniciou a interface.")
+            if not win.evaluate_js("!document.getElementById('home').hidden && document.getElementById('meeting').hidden"):
+                raise RuntimeError("Um novo processo precisa abrir na tela Antes de gravar.")
             win.evaluate_js("document.querySelector('.meeting-item').click()")
             for _ in range(100):
                 if win.evaluate_js("!document.getElementById('meeting').hidden"):
@@ -512,6 +599,23 @@ def run(app, smoke_path=None, trial=""):
                 time.sleep(.1)
             else:
                 raise RuntimeError("A janela não abriu a reunião de teste.")
+            if verify_upgrade:
+                for _ in range(80):
+                    if win.evaluate_js("document.getElementById('notes').value === 'Nota anterior' && "
+                                       "document.documentElement.dataset.theme === 'dark'"):
+                        break
+                    time.sleep(.1)
+                else:
+                    raise RuntimeError("A instalação não carregou as notas ou as preferências anteriores.")
+                win.evaluate_js("document.getElementById('assistant-link').click()")
+                for _ in range(80):
+                    if win.evaluate_js("!document.getElementById('assistant').hidden && "
+                                       "document.getElementById('chat-title').textContent === 'Conversa anterior' && "
+                                       "document.getElementById('assistant-messages').textContent.includes('Mensagem anterior')"):
+                        result = {"ok": True, "version": VERSION}
+                        return
+                    time.sleep(.1)
+                raise RuntimeError("A instalação não carregou a conversa anterior.")
             win.evaluate_js("document.getElementById('toggle-inspector').click()")
             if not win.evaluate_js("document.getElementById('inspector').hidden"):
                 raise RuntimeError("O painel lateral não recolheu.")
@@ -635,12 +739,13 @@ def run(app, smoke_path=None, trial=""):
             if handler:
                 logger.addHandler(handler)
             try:
-                webview.start(smoke if smoke_path else None, gui="edgechromium", private_mode=False,
+                webview.start(smoke if smoke_path else bridge.watch_overlays, gui="edgechromium", private_mode=False,
                               storage_path=str(storage))
             finally:
                 if handler:
                     logger.removeHandler(handler)
     finally:
+        bridge._overlays_stop.set()
         if bridge._tray:
             bridge._tray.stop()
         server.close()

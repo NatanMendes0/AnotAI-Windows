@@ -2,17 +2,88 @@
 from __future__ import annotations
 
 import audioop
+import os
 import queue
+import shutil
 import threading
 import time
 import wave
 from collections import deque
 from contextlib import ExitStack
 
+from .library import read_json, save_json
+
 RATE = 16000
 TRACKS = {"me": "mic.wav", "them": "system.wav"}
 METER_BARS = 28
 METER_PERIOD = .1
+
+
+def open_track(path):
+    wav = wave.open(str(path), "rb")
+    if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, RATE):
+        wav.close()
+        raise ValueError(f"A faixa {path.name} precisa ser um WAV PCM mono de 16 kHz.")
+    return wav
+
+
+def recording_offset(folder, meeting):
+    end = max(meeting["durationSeconds"], max((s["end"] for s in meeting["transcript"]), default=0))
+    frames = round(end * RATE)
+    for name in TRACKS.values():
+        if (folder / name).is_file():
+            with open_track(folder / name) as wav:
+                frames = max(frames, wav.getnframes())
+    return frames
+
+
+def append_recording(folder, session, offset, seconds):
+    """Stage the complete WAVs and finish any interrupted replacements on retry."""
+    plan_path = session / "append.json"
+    plan = read_json(plan_path)
+    staged = session / "combined"
+    if plan is None:
+        duration = _prepare_append(folder, session, staged, offset, seconds)
+        plan = {"duration": duration}
+        save_json(plan_path, plan)
+    for name in TRACKS.values():
+        if (staged / name).is_file():
+            os.replace(staged / name, folder / name)
+    return plan["duration"]
+
+
+def _prepare_append(folder, session, staged, offset, seconds):
+    names = [name for name in TRACKS.values() if (folder / name).is_file() or (session / name).is_file()]
+    length = round(seconds * RATE)
+    for name in names:
+        if (session / name).is_file():
+            with open_track(session / name) as wav:
+                length = max(length, wav.getnframes())
+
+    def copy_part(path, dest, frames):
+        if path.is_file():
+            with open_track(path) as source:
+                for start in range(0, source.getnframes(), RATE * 30):
+                    count = min(RATE * 30, source.getnframes() - start)
+                    block = source.readframes(count)
+                    if len(block) != count * 2:
+                        raise OSError(f"Faixa incompleta: {path.name}")
+                    dest.writeframesraw(block)
+                    frames -= count
+        while frames > 0:
+            count = min(frames, RATE * 30)
+            dest.writeframesraw(bytes(count * 2))
+            frames -= count
+
+    if staged.exists():
+        shutil.rmtree(staged)
+    staged.mkdir()
+    for name in names:
+        with wave.open(str(staged / name), "wb") as wav:
+            wav.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            copy_part(folder / name, wav, offset)
+            copy_part(session / name, wav, length)
+    return (offset + length) / RATE
 
 
 class EchoReduction:

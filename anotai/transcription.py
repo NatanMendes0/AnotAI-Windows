@@ -17,7 +17,7 @@ from pathlib import Path
 import requests
 
 from . import ai
-from .audio import RATE, TRACKS
+from .audio import RATE, TRACKS, open_track
 from .library import uid
 from .settings import MODELS
 
@@ -155,10 +155,8 @@ def test_provider(settings):
     return "Serviço de transcrição respondeu."
 
 
-def transcribe(settings, cfg, path, start, count, *, prompt="", fallback_notice=None):
-    with wave.open(str(path), "rb") as wav:
-        if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, RATE):
-            raise ValueError("A faixa precisa ser um WAV PCM mono de 16 kHz.")
+def transcribe(settings, cfg, path, start, count, *, prompt="", fallback_notice=None, offset=0):
+    with open_track(path) as wav:
         wav.setpos(start)
         pcm = wav.readframes(count)
     # Measure short windows so a single quiet phrase in a long chunk survives the silence gate.
@@ -184,8 +182,9 @@ def transcribe(settings, cfg, path, start, count, *, prompt="", fallback_notice=
             continue
         begin = max(0, min(float(begin), duration))
         end = max(begin, min(float(end), duration))
-        result.append({"id": uid(), "speaker": speaker, "start": start / RATE + begin,
-                       "end": start / RATE + end, "text": text})
+        position = (offset + start) / RATE
+        result.append({"id": uid(), "speaker": speaker, "start": position + begin,
+                       "end": position + end, "text": text})
     return result
 
 

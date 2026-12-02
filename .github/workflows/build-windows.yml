@@ -37,6 +37,7 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'A tag precisa coincidir com anotai.VERSION.' }
           "ANOTAI_VERSION=$version" >> $env:GITHUB_ENV
           "ANOTAI_PACKAGE=AnotAI-windows-x64-v$version" >> $env:GITHUB_ENV
+          "ANOTAI_SETUP=AnotAI-windows-x64-v$version-Setup.exe" >> $env:GITHUB_ENV
           python -m pip install -r requirements.txt "pyinstaller==6.16.0"
       - name: Testar aplicação e interface
         run: |
@@ -104,10 +105,73 @@ jobs:
           if ($p.ExitCode -ne 0 -or !$result.ok -or $result.version -ne $env:ANOTAI_VERSION) {
             throw "Falha na interface (código $($p.ExitCode), versão $($result.version)): $($result.error)"
           }
+      - name: Gerar o instalador
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          & $iscc "/DAppVersion=$env:ANOTAI_VERSION" packaging/AnotAI.iss
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path $env:ANOTAI_SETUP)) { throw 'O instalador não foi gerado.' }
+      - name: Atualizar uma instalação da release anterior baixada do GitHub
+        timeout-minutes: 8
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'perfil-upgrade'
+          $install = Join-Path $env:LOCALAPPDATA 'Programs/AnotAI'
+          $env:ANOTAI_UPGRADE_LIBRARY = Join-Path $env:RUNNER_TEMP 'Biblioteca anterior'
+          New-Item -ItemType Directory -Force $env:LOCALAPPDATA, $env:ANOTAI_UPGRADE_LIBRARY | Out-Null
+          @'
+          import os, sys, tempfile
+          from pathlib import Path
+          from anotai import updater
+          from anotai.settings import Settings
+
+          previous = 'v1.1.0'
+          with updater._response(f'{updater.API_BASE}/releases/tags/{previous}') as response:
+              response.raise_for_status()
+              asset = updater.verified_asset(response.json(), previous)
+          with tempfile.TemporaryDirectory() as directory:
+              archive = Path(directory) / 'previous.zip'
+              updater._download(asset, archive, lambda _: None)
+              updater.extract_package(archive, Path(sys.argv[1]), previous)
+          Settings().save({'library': os.environ['ANOTAI_UPGRADE_LIBRARY'], 'theme': 'dark',
+                           'setupComplete': True, 'mcpEnabled': False})
+          '@ | python - "$install"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cli = Join-Path $install 'AnotAI-cli.exe'
+          if ((& $cli --version) -ne '1.1.0') { throw 'A instalação anterior não abriu.' }
+          '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_meeting","arguments":{"title":"Reunião anterior","notes":"Nota anterior"}}}' | & $cli --mcp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          from anotai.controller import Controller
+          from anotai.library import message
+          from anotai.settings import Settings
+
+          app = Controller(Settings())
+          assert app.library.list()[0]['title'] == 'Reunião anterior'
+          app.conversation('new', text='Conversa anterior')
+          app.library.conversations(lambda archive: archive['conversations'][0]['messages'].append(message('user', 'Mensagem anterior')))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Start-Process "./$env:ANOTAI_SETUP" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=""$install""" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "O instalador falhou: $($setup.ExitCode)" }
+          $exe = Join-Path $install 'AnotAI.exe'
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne $env:ANOTAI_VERSION) { throw 'A instalação não foi atualizada.' }
+          $probe = Join-Path $env:RUNNER_TEMP 'upgrade.json'
+          $process = Start-Process $exe -WorkingDirectory $install -ArgumentList "--ui-smoke-upgrade ""$probe""" -Wait -PassThru
+          Get-Content (Join-Path $env:RUNNER_TEMP 'upgrade.webview.log') -ErrorAction SilentlyContinue
+          $result = Get-Content $probe -Raw | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or !$result.ok -or $result.version -ne $env:ANOTAI_VERSION) {
+            throw "Falha ao abrir a instalação atualizada: $($result.error)"
+          }
       - name: Disponibilizar ZIP para download
         uses: actions/upload-artifact@v7
         with:
           path: ${{ env.ANOTAI_PACKAGE }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Disponibilizar instalador para download
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.ANOTAI_SETUP }}
           archive: false
           if-no-files-found: error
           retention-days: 30
@@ -127,4 +191,4 @@ jobs:
       - name: Publicar release da tag
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" package/*.zip --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" package/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

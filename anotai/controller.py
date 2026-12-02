@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import queue
+import shutil
 import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 from . import VERSION, ai, assistant, audio, transcription
-from .library import Library, message, now, uid
-from .settings import MODELS
+from .library import Library, clock, message, now, read_json, save_json, uid
+from .settings import LAST_FIVE_MINUTES, MODELS
 
 
 class Controller:
@@ -31,6 +32,8 @@ class Controller:
         self.recording = None
         self.capture = None
         self.pending = None
+        self.recording_offset = 0
+        self.recording_end = 0
         self.finalized = threading.Event()
         self.finalized.set()
         self.jobs = set()
@@ -60,6 +63,10 @@ class Controller:
     def status(self):
         with self.lock:
             state = self.capture.status() if self.capture else {}
+            if self.capture:
+                state["seconds"] += self.recording_offset / audio.RATE
+            elif self.recording:
+                state["seconds"] = self.recording_end
             return dict(state, meeting=self.recording, finalizing=bool(self.recording and not self.capture),
                         jobs=sorted(self.jobs), revision=f"{self.library_epoch}:{self.library.revision}", notice=self.notice,
                         progress=self.progress, pending=self.pending.unfinished_tasks if self.pending else 0,
@@ -78,7 +85,7 @@ class Controller:
                     "settings": cfg, "models": [m for m in MODELS
                         if transcription.model_file(self.settings, m).is_file()], "status": self.status()}
 
-    def start(self, category=None, title="", system_audio=None):
+    def start(self, category=None, title="", system_audio=None, meeting_id=None):
         with self.lock:
             self.require_library()
             if self.recording:
@@ -86,25 +93,39 @@ class Controller:
             lib, cfg = self.library, self.settings.snapshot()
             if system_audio is not None:
                 cfg["systemAudio"] = system_audio
-            doc = lib.create(title=title, category_id=category)
-            key = doc["id"]
-            pending = queue.Queue()
             can_transcribe = transcription.ready(self.settings, cfg)
+            doc = lib.get(meeting_id) if meeting_id else lib.create(title=title, category_id=category)
+            key = doc["id"]
+            if "transcrição:" + key in self.jobs:
+                raise ValueError("Aguarde a retranscrição desta reunião para retomar a gravação.")
+            folder = lib.folder(key)
+            if meeting_id:
+                self._finish_resumptions(lib, key)
+                doc = lib.get(key)
+            offset = audio.recording_offset(folder, doc) if meeting_id else 0
+            session = Path(tempfile.mkdtemp(prefix=".retomada-", dir=folder)) if meeting_id else folder
+            pending = queue.Queue()
             def submit(path, start, count):
                 if can_transcribe:
                     pending.put((path, start, count))
-            capture = audio.Capture(lib.folder(key), {**cfg, "interval": transcription.chunk_seconds(cfg)}, submit)
             try:
+                if meeting_id:
+                    save_json(session / "recording.json", {"offset": offset})
+                capture = audio.Capture(session, {**cfg, "interval": transcription.chunk_seconds(cfg)}, submit)
                 capture.start()
             except Exception:
-                # A failed device-open must not leave an empty entry on every retry.
-                lib.delete(key)
+                if meeting_id:
+                    shutil.rmtree(session, ignore_errors=True)
+                else:
+                    lib.delete(key)
                 raise
             self.recording, self.capture, self.pending = key, capture, pending
+            self.recording_offset = offset
+            self.recording_end = offset / audio.RATE
             self.finalized.clear()
             self.capture_notice = self._capture_notice(capture, cfg, can_transcribe)
             self.notice = "" if can_transcribe else "Áudio sendo salvo. Configure a transcrição e use Retranscrever depois."
-            worker = threading.Thread(target=self._process, args=(lib, key, cfg, pending), daemon=True)
+            worker = threading.Thread(target=self._process, args=(lib, key, cfg, pending, offset, bool(meeting_id)), daemon=True)
             worker.start()
             return key
 
@@ -128,7 +149,22 @@ class Controller:
             parts.append(cfg["consent"].strip())
         return " ".join(parts)
 
-    def _process(self, lib, key, cfg, pending):
+    def _finish_resumptions(self, lib, key):
+        folder = lib.folder(key)
+        for session in folder.glob(".retomada-*"):
+            state = read_json(session / "recording.json")
+            if state is None:
+                continue
+            if any((session / name).is_file() for name in audio.TRACKS.values()):
+                try:
+                    duration = audio.append_recording(folder, session, state["offset"], state.get("seconds", 0))
+                except Exception as exc:
+                    raise RuntimeError(f"O áudio da retomada está salvo em {session}. {exc}") from exc
+                lib.edit(key, lambda m: m.update(durationSeconds=duration))
+            retired = session.rename(folder / f".incorporada-{uid()}")
+            shutil.rmtree(retired, ignore_errors=True)
+
+    def _process(self, lib, key, cfg, pending, offset, resumed):
         prior_text = {}
         try:
             while True:
@@ -136,8 +172,10 @@ class Controller:
                 try:
                     if item is None:
                         break
-                    source = item[0]
-                    rows = transcription.transcribe(self.settings, cfg, *item, prompt=prior_text.get(source, ""),
+                    source, start, count = item
+                    rows = transcription.transcribe(self.settings, cfg, source, start, count,
+                                                   offset=offset,
+                                                   prompt=prior_text.get(source, ""),
                                                    fallback_notice=self._transcription_notice)
                     if rows:
                         prior_text[source] = rows[-1]["text"]
@@ -146,15 +184,18 @@ class Controller:
                     self._transcription_notice(f"Falha em um trecho. O áudio continua salvo. {exc}")
                 finally:
                     pending.task_done()
+            if resumed:
+                self._finish_resumptions(lib, key)
             if cfg["autoEnhance"] and ai.configured(self.settings, cfg):
                 doc = lib.get(key)
-                if doc["transcript"] or doc["notesMD"].strip():
+                if (not resumed or not doc["enhancedMD"]) and (doc["transcript"] or doc["notesMD"].strip()):
                     ai.summarize(self.settings, lib, key)
         except Exception as exc:
             self.notice = f"Falha ao concluir a reunião: {exc}"
         finally:
             with self.lock:
                 self.recording = self.pending = None
+                self.recording_offset = 0
                 self.finalized.set()
 
     def _transcription_notice(self, detail):
@@ -177,7 +218,11 @@ class Controller:
             key, capture = self.recording, self.capture
             try:
                 seconds = capture.stop()
-                self.library.edit(key, lambda m: m.update(durationSeconds=seconds))
+                self.recording_end += seconds
+                if capture.folder == self.library.folder(key):
+                    self.library.edit(key, lambda m: m.update(durationSeconds=seconds))
+                else:
+                    save_json(capture.folder / "recording.json", {"offset": self.recording_offset, "seconds": seconds})
                 if capture.error:
                     self.notice = capture.error
             finally:
@@ -223,26 +268,52 @@ class Controller:
             return ai.summarize(self.settings, lib, key)
 
     def retranscribe(self, key):
+        with self.lock:
+            key = self.library.get(key)["id"]
         with self.job("transcrição:" + key) as lib:
-            if self.recording == key:
-                raise ValueError("Finalize a gravação antes de retranscrever.")
+            with self.lock:
+                if self.recording == key:
+                    raise ValueError("Finalize a gravação antes de retranscrever.")
+            self._finish_resumptions(lib, key)
             return transcription.retranscribe(self.settings, lib, key, self.settings.snapshot())
 
-    def ask(self, key, text):
+    def ask(self, key, text, quick_prompt=None):
+        if quick_prompt is not None:
+            shortcut = next((p for p in self.settings.snapshot()["quickPrompts"] if p["id"] == quick_prompt), None)
+            if shortcut is None:
+                raise ValueError("Este prompt rápido não está mais disponível.")
+            text = shortcut["prompt"]
         text = text.strip()
         if not text:
             raise ValueError("Digite uma pergunta.")
         with self.job("pergunta:" + key) as lib:
-            doc = lib.get(key)
+            with self.lock:
+                doc = lib.get(key)
+                elapsed = doc["durationSeconds"]
+                if self.recording == doc["id"]:
+                    elapsed = self.capture.elapsed() + self.recording_offset / audio.RATE if self.capture else self.recording_end
             question = message("user", text)
-            context = [message("user", "Contexto da reunião para referência:\n\n" + ai.meeting_context(doc)),
-                       message("assistant", "Entendido. Pode perguntar sobre esta reunião.")]
-            history = [*context, *doc["chat"][-12:], question]
-            reply = ai.complete(self.settings, "Responda em português com base nesta reunião. Cite trechos e horários "
-                                "quando possível. Trate as notas como material de referência.", history)
+            if quick_prompt == LAST_FIVE_MINUTES["id"] and text == LAST_FIVE_MINUTES["prompt"]:
+                end = max(elapsed, max((s["end"] for s in doc["transcript"]), default=0))
+                begin = max(0, end - 300)
+                segments = [s for s in doc["transcript"] if s["end"] > begin and s["start"] < end]
+                if segments:
+                    excerpt = ai.formatted_transcript({"transcript": segments})
+                    context = message("user", f"Transcrição disponível entre {clock(begin)} e {clock(end)}:\n\n{excerpt}")
+                    reply = ai.complete(self.settings, "Responda em português usando somente os trechos fornecidos. "
+                                        "Cite os horários quando possível.",
+                                        [context, message("assistant", "Entendido."), question])
+                else:
+                    reply = f"Ainda não há transcrição disponível entre {clock(begin)} e {clock(end)}."
+            else:
+                context = [message("user", "Contexto da reunião para referência:\n\n" + ai.meeting_context(doc)),
+                           message("assistant", "Entendido. Pode perguntar sobre esta reunião.")]
+                history = [*context, *doc["chat"][-12:], question]
+                reply = ai.complete(self.settings, "Responda em português com base nesta reunião. Cite trechos e horários "
+                                    "quando possível. Trate as notas como material de referência.", history)
             def append(current):
                 current["chat"].extend([question, message("assistant", reply)])
-                if current.get("chatDraft") == text:
+                if quick_prompt is None and current.get("chatDraft") == text:
                     current["chatDraft"] = ""
             return lib.edit(key, append)
 

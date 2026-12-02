@@ -2,7 +2,7 @@
 
 const settingsTabs = {
   "Geral": "settings", "Transcrição": "activity", "Modelos de IA": "sparkles", "Modelos de Notas": "note",
-  "Gravação": "mic", "Servidor MCP": "globe", "Atualizações": "update"
+  "Prompts rápidos": "text", "Gravação": "mic", "Servidor MCP": "globe", "Atualizações": "update"
 };
 const providers = [
   ["auto","Automático (melhor disponível)"],["groq","Groq (Gratuito · Rápido)"],["gemini","Google Gemini"],
@@ -136,6 +136,53 @@ async function showLibrarySetup(){
   buttonRow(transfer,action("Importar biblioteca…",()=>update("import")));
 }
 
+function quickPromptsSection(box, prompts){
+  const save=async next=>{
+    await saveSetting({quickPrompts:next});
+    await settingsSection("Prompts rápidos");
+  };
+  const edit=existing=>{
+    const heading=box.querySelector("h3");
+    box.replaceChildren(heading);
+    const row=card(box,existing?"Editar prompt":"Novo prompt");
+    const form=el("form"), title=el("input"), question=el("textarea");
+    title.required=question.required=true;
+    title.value=existing?.title || "";
+    question.rows=3;
+    question.value=existing?.prompt || "";
+    settingField(form,"Nome",title);
+    settingField(form,"Pergunta",question);
+    const submit=el("button","Salvar prompt","primary main-action");
+    submit.type="submit";
+    buttonRow(form,submit,action("Cancelar",()=>settingsSection("Prompts rápidos")));
+    form.onsubmit=event=>{
+      event.preventDefault();
+      run(async()=>{
+        const next={id:existing?.id || Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"),
+          title:title.value.trim(),prompt:question.value.trim()};
+        submit.disabled=true;
+        try{await save(existing?prompts.map(p=>p.id===next.id?next:p):[...prompts,next]);}
+        finally{submit.disabled=false;}
+      });
+    };
+    row.append(form);
+    title.focus();
+  };
+  buttonRow(box,action("Novo prompt",()=>edit(null),"main-action","plus"));
+  for(const prompt of prompts){
+    const row=card(box,prompt.title);
+    row.append(el("p",prompt.prompt));
+    buttonRow(row,action("Editar",()=>edit(prompt)),action("Excluir",async()=>{
+      if(!confirm(`Excluir “${prompt.title}”?`))return;
+      const buttons=[...box.querySelectorAll("button")];
+      buttons.forEach(button=>button.disabled=true);
+      try{await save(prompts.filter(p=>p.id!==prompt.id));}
+      finally{buttons.forEach(button=>button.disabled=false);}
+    },"danger"));
+  }
+  if(!prompts.length)box.append(el("p","Nenhum prompt rápido salvo.","muted"));
+}
+
 async function settingsSection(section){
   state.section=section;
   const nav=$("settings-nav"), box=$("settings-content"), s=state.data.settings;
@@ -171,6 +218,8 @@ async function settingsSection(section){
     select(zoomRow,"Zoom da interface","zoom",zoomSteps.map(n=>[n,n+"%"]),Number);
     zoomRow.append(action("+",()=>step(1)),action("Restaurar padrão",()=>step(0)));
     buttonRow(box,action("Encerrar anotAI completamente",()=>window.requestQuit()));
+  }else if(section==="Prompts rápidos"){
+    quickPromptsSection(box,s.quickPrompts);
   }else if(section==="Gravação"){
     checkField(card(box),"Mostrar controle flutuante durante a gravação","floating",
       "Pause, pare e faça anotações rápidas sobre as outras janelas.");

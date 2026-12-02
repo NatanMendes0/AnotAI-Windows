@@ -64,6 +64,7 @@ def main():
     args.add_argument("--version", action="version", version=VERSION)
     args.add_argument("--selftest", nargs="?", const="", metavar="JSON")
     args.add_argument("--ui-smoke", metavar="JSON")
+    args.add_argument("--ui-smoke-upgrade", metavar="JSON")
     args.add_argument("--transcribe", metavar="WAV")
     args.add_argument("--mcp", action="store_true")
     args.add_argument("--mcp-test", action="store_true")
@@ -77,6 +78,13 @@ def main():
     if opts.selftest is not None:
         return selftest(opts.selftest)
     from anotai.desktop import run
+    if opts.ui_smoke_upgrade:
+        out = Path(opts.ui_smoke_upgrade).resolve()
+        try:
+            run(Controller(Settings()), smoke_path=out, verify_upgrade=True)
+        except Exception:
+            save_json(out, {"ok": False, "version": VERSION, "error": traceback.format_exc()})
+        return 0 if (read_json(out) or {}).get("ok") else 1
     if opts.ui_smoke:
         out = Path(opts.ui_smoke).resolve()
         try:
